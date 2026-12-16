@@ -22,8 +22,14 @@ export const INSTRUCTIONS = `움직임 공방: 캐릭터 그림 한 장(PNG)을 
 5. (선택) 새 모습이 필요하면 start_job → 안내대로 cand-1.png 등을 그려 저장 → review_job → 비교 그림을 직접 보고 → adopt_candidate.
    - kind:"frame": 한 부위의 새 모습(change: blink, mouth, armUp 또는 자유 글)
    - kind:"fill": 떼어 낸 부위 뒤에 가려져 있던 몸 채우기 (팔이 크게 움직일 때 생기는 빈틈을 메워요)
+   - kind:"layer": 한 부위만 따로 깨끗한 레이어로 통째로 다시 그리기 (잘린 조각에 묻은 이웃 선 토막과 거친 가장자리를 없애요)
    - 검사에서 '걸러짐'인 후보는 쓰지 말고 다시 그려요. '주의'는 비교 그림을 보고 괜찮을 때만 accept_warnings로 채택해요.
-6. export_animation: webp(앱용 움직이는 그림), sheet(스프라이트 시트 PNG+JSON), svg, frames(PNG 여러 장).
+6. 레이어 검사와 고치기 (자잘한 흠을 없애는 반복):
+   - check_layers: 프레임마다 그려 원래 그림보다 늘어난 선 끝·점을 찾고, 가만히 있는 장면의 외곽선을 원래 그림과 비교해 레이어(부위)별 점수를 매겨요. 검사 그림을 꼭 보세요.
+   - refine_layers: 흠이 많은 레이어부터 자동 다듬기 방법을 바꿔 다시 그리고 붙여 다시 검사해, 나아진 것만 남겨요.
+   - 그래도 흠이 남은 레이어는 start_job kind:"layer"로 그 부위만 따로 통째로 다시 그려요(몸 앞 부위는 관절 끝을 둥글게 닫고, 몸 뒤 부위는 가려진 곳까지 이어 그려요). review_job이 원래 그림과 겹쳐 보고 붙여서 움직여 본 뒤, 지금보다 나을 때만 통과시켜요.
+   - 몸 쪽 흠이 많으면 start_job kind:"fill"로 몸을 다시 메워요. 다시 check_layers로 확인하고, 깨끗해질 때까지 되풀이해요.
+7. export_animation: webp(앱용 움직이는 그림), sheet(스프라이트 시트 PNG+JSON), svg, frames(PNG 여러 장).
 
 경로는 절대 경로가 가장 확실해요. 상대 경로는 서버의 작업 폴더(MW_WORKDIR, 없으면 서버를 띄운 폴더) 기준이에요.
 같은 작업 파일은 웹 화면(npm start)에서도 열고 고칠 수 있어요.`;
@@ -97,8 +103,8 @@ export const TOOLS = [
     description: 'AI 그림 작업을 만들어요. 작업 폴더에 원래 그림(input.png), 바꿀 곳을 분홍색으로 칠한 안내 그림(hint.png), 흑백 마스크(mask.png), 할 일(prompt.txt)을 써요. 돌려주는 안내대로 당신이 그림을 그려 cand-1.png, cand-2.png …로 저장한 다음 review_job을 부르세요.',
     inputSchema: { type: 'object', properties: {
       project: P,
-      kind: { type: 'string', enum: ['frame', 'fill'], description: 'frame: 한 부위의 새 모습 / fill: 떼어 낸 부위 뒤 몸 채우기' },
-      part: { type: 'string', description: 'frame일 때 부위 이름 (미리보기의 1부터 세는 번호도 돼요)' },
+      kind: { type: 'string', enum: ['frame', 'fill', 'layer'], description: 'frame: 한 부위의 새 모습 / fill: 떼어 낸 부위 뒤 몸 채우기 / layer: 한 부위만 따로 통째로 다시 그리기' },
+      part: { type: 'string', description: 'frame, layer일 때 부위 이름 (미리보기의 1부터 세는 번호도 돼요)' },
       change: { type: 'string', description: "frame일 때 바꿀 모습: 'blink'(눈 감음), 'mouth'(입 벌림), 'armUp'(팔 들기) 또는 자유 글 (예: '혀를 내민 모습')" },
       name: { type: 'string', description: '프레임 이름 (생략하면 자동)' },
       candidates: { type: 'integer', minimum: 1, maximum: 4, description: '그릴 후보 수 (기본 2). 여러 장 그려 두면 고를 수 있어요' },
@@ -120,7 +126,7 @@ export const TOOLS = [
   },
   {
     name: 'adopt_candidate',
-    description: '검사한 후보를 작업에 넣어요. frame이면 고른 부위의 새 프레임으로, fill이면 몸 채우기 그림으로. 고른 곳 밖은 원래 그림 그대로예요. 걸러진 후보는 force, 주의 후보는 accept_warnings가 있어야 해요.',
+    description: '검사한 후보를 작업에 넣어요. frame이면 고른 부위의 새 프레임으로, fill이면 몸 채우기 그림으로, layer면 그 부위의 새 레이어 그림으로. 고른 곳 밖은 원래 그림 그대로예요. 걸러진 후보는 force, 주의 후보는 accept_warnings가 있어야 해요.',
     inputSchema: { type: 'object', properties: { project: P, job: { type: 'string' }, candidate: { type: 'integer', minimum: 1 }, accept_warnings: { type: 'boolean' }, force: { type: 'boolean', description: '걸러진 후보도 억지로 넣어요. 사람이 비교 그림을 보고 괜찮다고 했을 때만 쓰세요' } }, required: ['project', 'job', 'candidate'] },
     run: (a) => api.adopt({ project: a.project, job: a.job, candidate: a.candidate, acceptWarnings: !!a.accept_warnings, force: !!a.force }),
   },
@@ -129,6 +135,18 @@ export const TOOLS = [
     description: '부위의 AI 프레임을 지워요 (frame: 이름, 1부터 세는 번호, 또는 all).',
     inputSchema: { type: 'object', properties: { project: P, part: { type: 'string' }, frame: { type: 'string' } }, required: ['project', 'part'] },
     run: (a) => api.removeFrame(a),
+  },
+  {
+    name: 'check_layers',
+    description: '레이어 검사. 움직임을 여러 장으로 나눠 그려서 원래 그림보다 늘어난 선 끝(빨강)과 작은 점(파랑)을 찾고, 가만히 있는 장면의 외곽선을 원래 그림과 비교해요. 흠을 레이어(부위)별로 나눠 점수를 매기고, 다시 그릴 레이어를 알려 줘요. 검사 그림을 함께 돌려줘요.',
+    inputSchema: { type: 'object', properties: { project: P, frames: { type: 'integer', minimum: 4, maximum: 24, description: '나눠 그릴 장 수 (기본 12)' } }, required: ['project'] },
+    run: (a) => api.check(a),
+  },
+  {
+    name: 'refine_layers',
+    description: '고치기 반복. 흠이 많은 레이어부터 자동 다듬기 방법(잘라 낸 그대로, 실루엣만 다듬기, 선 다시 긋기 등)을 바꿔 다시 그리고 붙여서 다시 검사하고, 점수가 나아진 것만 작업 파일에 남겨요. 그림 생성 없이 돌아가요.',
+    inputSchema: { type: 'object', properties: { project: P, frames: { type: 'integer', minimum: 4, maximum: 16 }, rounds: { type: 'integer', minimum: 1, maximum: 4 } }, required: ['project'] },
+    run: (a) => api.refine(a),
   },
   {
     name: 'export_animation',

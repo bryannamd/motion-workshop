@@ -11,6 +11,7 @@ import { MOTIONS, WHOLE_MOTIONS } from '../web/js/motion.js';
 import { newProject, loadProject, saveProject, readImage, setParts, removeParts, summary, projectImage, renderSized, build } from './project.js';
 import { startJob, reviewJob, adoptCandidate, mockCandidates, listJobs, loadJob } from './jobs.js';
 import { exportAnimation, FORMATS } from './export.js';
+import { checkProject, refineProject, checkSheet } from './check.js';
 import { checker, grid, line, disc, text as drawText, fillRect, hstack, clone, resize, blank } from './raster.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -232,6 +233,64 @@ export async function jobInfo({ project, job } = {}) {
   const { job: j, dir } = await loadJob(path, job);
   const { prompt, ...rest } = j;
   return { text: (await readFile(join(dir, 'prompt.txt'), 'utf8')).trim(), data: { project: path, dir, ...rest, prompt } };
+}
+
+/* ---------- 레이어 검사와 고치기 ---------- */
+
+const redrawName = (r) => (!r ? '잘라 낸 그대로' : `자동 다듬기(${{ line: '선 다시 긋기', open: '잘린 쪽 열기', keep: '실루엣만' }[r.seam]}, ${r.smooth})`);
+
+function layerLines(p, c) {
+  return p.layers.map((L, i) => {
+    const x = c.layers[i], how = L.sprite && x ? (build(p).pieces.some((q) => q.li === i && q.sprite) ? 'AI가 다시 그린 레이어' : redrawName(L.redraw)) : redrawName(L.redraw);
+    return `${i + 1}. ${L.name}: ${x.score}점 (튀어나온 선 끝 ${x.ends}, 작은 점 ${x.dots}, 외곽선 +${x.added}/-${x.lost}) · ${how}`;
+  }).concat(`몸: ${c.body.score}점 (튀어나온 선 끝 ${c.body.ends}, 작은 점 ${c.body.dots}, 외곽선 +${c.body.added}/-${c.body.lost})`);
+}
+
+function advice(p, c) {
+  const out = [], bad = c.layers.map((x, i) => ({ ...x, i })).filter((x) => x.score >= 3).sort((a, b) => b.score - a.score);
+  for (const x of bad.slice(0, 3)) out.push(`- "${x.name}" 레이어를 AI로 통째로 다시 그려 보세요: start_job kind=layer part="${x.name}"`);
+  if (c.body.score >= 6) out.push('- 몸 쪽 흠이 많아요. 떼어 낸 부위 뒤 몸을 AI로 다시 메워 보세요: start_job kind=fill');
+  if (!out.length) out.push('- 큰 흠이 없어요. 움직임 미리보기로 한 번 더 눈으로 확인하세요.');
+  return out;
+}
+
+async function writeSheet(path, p, c, tag) {
+  const file = join(dirname(path), `${basename(path, '.json')}.${tag}.png`);
+  await writeFile(file, encodePNG(checkSheet(p, c)));
+  return file;
+}
+
+/**
+ * 레이어 검사: 프레임마다 그려서 원래 그림보다 늘어난 선 끝·점을 찾고, 가만히 있는 장면의 외곽선을 원래 그림과 비교해 레이어별로 나눠요.
+ */
+export async function check({ project, frames = 12 } = {}) {
+  const { path, project: p } = await open(project);
+  const c = checkProject(p, { frames: Math.max(4, Math.min(24, Math.round(+frames || 12))) });
+  const file = await writeSheet(path, p, c, 'check');
+  return {
+    text: [`검사 점수 ${c.score} (낮을수록 깨끗해요). 가만히 있는 장면의 외곽선: 원래 그림에 없던 선 ${c.rest.added}픽셀, 사라진 선 ${c.rest.lost}픽셀`,
+      ...layerLines(p, c), '', '다음에 할 일', ...advice(p, c),
+      `검사 그림: ${file} (빨간 점=튀어나온 선 끝, 파란 점=작은 점, 마지막 칸=원래 그림과 다른 외곽선)`].join('\n'),
+    data: { project: path, score: c.score, rest: { added: c.rest.added, lost: c.rest.lost }, layers: c.layers, body: c.body, sheet: file },
+    images: [file],
+  };
+}
+
+/**
+ * 고치기 반복: 검사 → 흠이 가장 많은 레이어부터 자동 다듬기 방법을 바꿔 가며 다시 그려 붙이고 다시 검사 → 나아진 것만 남겨요.
+ */
+export async function refine({ project, frames = 8, rounds = 2 } = {}) {
+  const { path, project: p } = await open(project);
+  const r = refineProject(p, { frames: Math.max(4, Math.min(16, Math.round(+frames || 8))), rounds: Math.max(1, Math.min(4, Math.round(+rounds || 2))) });
+  await saveProject(path, p);
+  const file = await writeSheet(path, p, r.after, 'check');
+  return {
+    text: [`검사 점수 ${r.before.score} → ${r.after.score} (낮을수록 깨끗해요)`,
+      ...(r.steps.length ? r.steps.map((x) => `- ${x.layer}: ${redrawName(x.from)} → ${redrawName(x.to)}`) : ['- 바꿔서 나아지는 레이어가 없었어요']),
+      ...layerLines(p, r.after), '', '다음에 할 일', ...advice(p, r.after), `검사 그림: ${file}`].join('\n'),
+    data: { project: path, before: r.before.score, after: r.after.score, steps: r.steps, layers: r.after.layers, body: r.after.body, sheet: file },
+    images: [file],
+  };
 }
 
 /* ---------- 내보내기 ---------- */

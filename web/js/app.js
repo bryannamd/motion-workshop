@@ -5,6 +5,7 @@ import { frameChunks, muxAnimatedWebp } from './webp.js';
 import { transformCss, visibilityCss, escAttr } from './svg.js';
 import { sanitizeLayers, sanitizeWhole, parseProject, shapesKey, staticLayer } from './layers.js';
 import { analyze, cutShape, fillHiddenSnap, closedEyes, behindClear, backSplit } from './snap.js';
+import { redrawPiece } from './redraw.js';
 import { analyzeCandidate, diffImage, mergeJudge } from './review.js';
 import { sheetLayout, sheetMeta, outputSize, frameDurations } from './sprites.js';
 import { canvas, loadImg, padToSquare, unpad, maskCanvas, hintCanvas, getProviders, generate, judge } from './ai.js';
@@ -52,24 +53,36 @@ function build() {
   // region: 앞 부위가 떠난 자리(이어 그려 메움), behind: 몸 뒤 부위 자리(비움). 움직이지 않는 부위는 몸 그림에 그대로 둬요.
   const region = new Uint8Array(W * H), behind = new Uint8Array(W * H), pieces = [], cuts = [];
   let any = 0, anyBehind = 0;
+  // AI가 통째로 다시 그린 레이어 그림(부위 모양이 그릴 때와 같을 때만)
+  const sprites = S.layers.map((L) => (L.sprite && L.sprite.key === shapesKey([{ ...L, redraw: false }]) && S.frameImgs.get(L.sprite.png)) || null);
   S.layers.forEach((L, li) => L.shapes.forEach((sh, si) => {
     if (sh.length < 3) return;
     const cut = cutShape(A, L, sh), [x0, y0, x1, y1] = cut.box;
     cuts.push({ li, si, ...cut });
     if (!cut.count || x1 <= x0 || y1 <= y0) return;
     const still = staticLayer(L), over = L.z === 'back' && !still ? backSplit(A, cut.mask, cut.box, L.pivot) : null;
-    const w = x1 - x0, h = y1 - y0, c = canvas(w, h), cx = c.getContext('2d'), im = cx.createImageData(w, h);
+    // 검사 반복이 고른 자동 다듬기(redraw)가 있으면 잘라 낸 픽셀 대신 다듬은 조각을 써요
+    const re = !still && L.redraw ? redrawPiece(sdata, A, cut.mask, cut.box, L.redraw) : null;
+    const px = re ? re.x : x0, py = re ? re.y : y0, w = re ? re.img.width : x1 - x0, h = re ? re.img.height : y1 - y0;
+    const c = canvas(w, h), cx = c.getContext('2d'), im = cx.createImageData(w, h);
+    if (re) im.data.set(re.img.data);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const gi = (y0 + y) * W + (x0 + x); if (!cut.mask[gi]) continue;
-      if (!still) {
+      const gi = (py + y) * W + (px + x); if (!cut.mask[gi]) continue;
+      if (!still && !(re && !re.shape[gi])) {
         if (L.z === 'back' && !over[gi]) { behind[gi] = 1; anyBehind = 1; } else { region[gi] = 1; any = 1; }
       }
-      const o = (y * w + x) * 4; for (let k = 0; k < 4; k++) im.data[o + k] = sdata[gi * 4 + k];
+      if (!re) { const o = (y * w + x) * 4; for (let k = 0; k < 4; k++) im.data[o + k] = sdata[gi * 4 + k]; }
     }
     cx.putImageData(im, 0, 0);
     const xs = sh.map((p) => p[0]), ys = sh.map((p) => p[1]);
-    pieces.push({ li, si, c, x: x0, y: y0, w, h, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2 });
+    if (!still && sprites[li]) return; // AI가 통째로 다시 그린 레이어 그림이 있으면 그것 하나를 써요(아래)
+    pieces.push({ li, si, c, x: px, y: py, w, h, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2 });
   }));
+  sprites.forEach((img, li) => {
+    if (!img || staticLayer(S.layers[li])) return;
+    const L = S.layers[li], pts = L.shapes.flat(), xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    pieces.push({ li, si: 0, c: img, x: L.sprite.x, y: L.sprite.y, w: img.width, h: img.height, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2 });
+  });
   const key = shapesKey(S.layers);
   let base, aiBase = false;
   if (S.baseFill && S.baseFill.key === key) { base = S.baseFill.canvas; aiBase = true; }
@@ -98,7 +111,7 @@ let buildTimer = 0;
 function rebuildSoon() { clearTimeout(buildTimer); buildTimer = setTimeout(() => { build(); draw(); }, 60); }
 
 async function prepFrames() {
-  const need = new Set(S.layers.flatMap((L) => (L.frames || []).map((f) => f.png)));
+  const need = new Set(S.layers.flatMap((L) => (L.frames || []).map((f) => f.png).concat(L.sprite ? [L.sprite.png] : [])));
   for (const k of [...S.frameImgs.keys()]) if (!need.has(k)) S.frameImgs.delete(k);
   await Promise.all([...need].filter((p) => !S.frameImgs.has(p)).map(async (p) => {
     try { S.frameImgs.set(p, await loadImg(p)); } catch { /* 망가진 프레임은 건너뜁니다 */ }

@@ -7,6 +7,7 @@ import { decodePNG, encodePNG, parseDataUrl, toDataUrl } from '../server/png.js'
 import { motionM, perPiece, mul, frameIndexAt } from '../web/js/motion.js';
 import { sanitizeLayers, sanitizeWhole, parseProject, shapesKey, staticLayer } from '../web/js/layers.js';
 import { removeWhiteBackground } from '../web/js/fill.js';
+import { redrawPiece } from '../web/js/redraw.js';
 import { analyze, cutShape, fillHiddenSnap, closedEyes, behindClear, backSplit } from '../web/js/snap.js';
 import { resize, asPiece, drawTransformed, fromPremul, alphaBBox, flatten, parseColor, crop } from './raster.js';
 
@@ -157,28 +158,46 @@ export function clearBehind(base, clear) {
   for (let i = 0; i < clear.length; i++) if (clear[i]) base.data[i * 4 + 3] = 0;
 }
 
+/** 레이어의 AI 그림(모양이 그릴 때와 같을 때만). 망가졌으면 없는 것으로 봐요. */
+export function layerSprite(L) {
+  if (!L.sprite || L.sprite.key !== shapesKey([{ ...L, redraw: false }])) return null;
+  try { return { img: imageFromDataUrl(L.sprite.png, 'AI 레이어 그림'), x: L.sprite.x, y: L.sprite.y }; } catch { return null; }
+}
+
 export function build(project) {
   if (project._built) return project._built;
   const src = projectImage(project), { width: W, height: H } = src;
   const pieces = [], region = new Uint8Array(W * H), behind = new Uint8Array(W * H), cuts = [];
+  const ov = project._spriteOverride; // 검사할 때 잠깐 끼워 보는 레이어 그림
+  const sprites = project.layers.map((L, li) => (ov && ov.li === li ? ov : layerSprite(L)));
   project.layers.forEach((L, li) => L.shapes.forEach((sh, si) => {
     if (sh.length < 3) return;
     const c = cutOf(project, L, sh), [x0, y0, x1, y1] = c.box;
     cuts.push({ li, si, ...c });
     if (!c.count || x1 <= x0 || y1 <= y0) return;
-    const piece = crop(src, x0, y0, x1 - x0, y1 - y0), still = staticLayer(L);
+    const still = staticLayer(L);
+    // 움직이는 부위는 설정에 따라 잘라 낸 픽셀 대신 자동으로 다시 그린 조각을 써요(redraw: false면 잘라 낸 그대로)
+    const re = !still && L.redraw ? redrawPiece(src.data, snapAnalysis(project), c.mask, c.box, L.redraw) : null;
+    const piece = re ? re.img : crop(src, x0, y0, x1 - x0, y1 - y0), px = re ? re.x : x0, py = re ? re.y : y0;
     // 몸 뒤 부위: 붙은 몸 쪽은 비우고, 부위 뒤에 있던 다른 그림(구름 등) 쪽은 이어 그려 메워요
     const over = L.z === 'back' && !still ? backSplit(snapAnalysis(project), c.mask, c.box, L.pivot) : null;
     for (let y = 0; y < piece.height; y++) for (let x = 0; x < piece.width; x++) {
-      const gi = (y0 + y) * W + (x0 + x);
-      if (!c.mask[gi]) piece.data[(y * piece.width + x) * 4 + 3] = 0;
+      const gi = (py + y) * W + (px + x);
+      if (!c.mask[gi]) { if (!re) piece.data[(y * piece.width + x) * 4 + 3] = 0; }
       else if (still) continue; // 움직이지 않는 부위는 몸 그림에 그대로 남겨요
+      else if (re && !re.shape[gi]) continue; // 다시 그린 레이어가 덮지 않는 픽셀(이웃 선 토막)도 몸 그림에 그대로 남겨요
       else if (L.z === 'back' && !over[gi]) behind[gi] = 1; // 몸 뒤 부위 자리는 몸 그림에서 비워요(메우면 부위를 가려요)
       else region[gi] = 1;
     }
     const xs = sh.map((p) => p[0]), ys = sh.map((p) => p[1]);
-    pieces.push({ li, si, ...asPiece(piece), img: piece, x: x0, y: y0, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2 });
+    if (!still && sprites[li]) return; // AI가 통째로 다시 그린 레이어가 있으면 그 그림 하나를 써요(아래)
+    pieces.push({ li, si, ...asPiece(piece), img: piece, x: px, y: py, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2 });
   }));
+  sprites.forEach((sp, li) => {
+    if (!sp || staticLayer(project.layers[li])) return;
+    const pts = project.layers[li].shapes.flat(), xs = pts.map((p) => p[0]), ys = pts.map((p) => p[1]);
+    pieces.push({ li, si: 0, ...asPiece(sp.img), img: sp.img, x: sp.x, y: sp.y, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2, sprite: true });
+  });
   const data = src.data;
   const key = shapesKey(project.layers);
   let base, aiBase = false;
@@ -243,6 +262,6 @@ export function summary(project) {
   return {
     name: project.name, size: [img.width, img.height], loopSeconds: project.loop, whole: project.whole,
     usesAiBody: !!(project.baseFill && project.baseFillKey === shapesKey(project.layers)),
-    parts: project.layers.map((L) => ({ name: L.name, motion: L.motion, amt: L.amt, speed: L.speed, phase: L.phase, z: L.z, pivot: L.pivot, cut: L.cut, shapes: L.shapes.length, frames: (L.frames || []).map((f) => f.name), frameMode: L.frameMode })),
+    parts: project.layers.map((L) => ({ name: L.name, redraw: L.redraw || false, aiLayer: !!layerSprite(L), motion: L.motion, amt: L.amt, speed: L.speed, phase: L.phase, z: L.z, pivot: L.pivot, cut: L.cut, shapes: L.shapes.length, frames: (L.frames || []).map((f) => f.name), frameMode: L.frameMode })),
   };
 }

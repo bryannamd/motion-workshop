@@ -15,8 +15,18 @@ const RULES = [
 /** 사용자 글은 따옴표로 감싸 요청의 한 부분으로만 넣고, 길이와 줄바꿈을 정리합니다. */
 export const cleanText = (s, max = 200) => String(s || '').replace(/[\r\n\t]+/g, ' ').replace(/["\\]/g, "'").trim().slice(0, max);
 
-export function buildPrompt({ kind, request, parts = [] }) {
+export function buildPrompt({ kind, request, parts = [], back = false }) {
   const names = parts.map((p) => cleanText(p, 30)).filter(Boolean);
+  if (kind === 'layer') {
+    return [
+      `Redraw only one body part of this character${names.length ? ` (labelled in Korean: "${names[0]}")` : ''} as its own separate animation layer: the part alone, on a fully transparent background, at exactly the same position and size as in the original image.`,
+      'Draw it as one clean, complete piece: a single closed outline of the same thickness and color as the original, no stray line fragments, no bits of neighbouring parts, no background.',
+      back
+        ? 'This part sits behind the body. Continue it naturally under the body edge inside the marked area (the hidden part will stay hidden when it is still and shows when it moves).'
+        : 'This part sits in front of the body. Keep its visible shape exactly as in the original; where it joins the body, close the joint with a short rounded end inside the marked area instead of leaving an open cut.',
+      'Everything outside this part must be transparent. Same design, colors, shading and art style as the original.',
+    ].join('\n');
+  }
   if (kind === 'fill') {
     return [
       `Remove the separated part${names.length > 1 ? 's' : ''}${names.length ? ` (labelled in Korean: ${names.map((n) => `"${n}"`).join(', ')})` : ''} inside the masked area and paint what would be behind ${names.length > 1 ? 'them' : 'it'}: the continuation of the character's body, with its outline where the body edge is.`,

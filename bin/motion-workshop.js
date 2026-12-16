@@ -14,10 +14,13 @@ const HELP = `움직임 공방 (motion-workshop) 명령줄 도구
         [--replace] [--remove 이름,이름] [--whole breathe] [--loop 2]
   preview <작업.json> [--mode parts|motion] [--frames 8] [--out 파일.png]
   job start <작업.json> --part 눈 --change blink   AI 프레임 작업 만들기
-        (--kind fill 이면 떼어 낸 부위 뒤 몸 채우기) [--candidates 2] [--name 이름] [--mock]
+        (--kind fill 이면 떼어 낸 부위 뒤 몸 채우기, --kind layer --part 팔 이면 그 부위만 따로 통째로 다시 그리기)
+        [--candidates 2] [--name 이름] [--mock]
   job show <작업.json> <작업번호>          그릴 내용 다시 보기
   job review <작업.json> <작업번호>        후보(cand-N.png) 검사와 비교 그림 만들기
   job adopt <작업.json> <작업번호> <후보번호> [--accept-warnings] [--force]
+  check <작업.json> [--frames 12]          레이어 검사: 프레임마다 그려 원래 그림과 비교, 레이어별 점수와 검사 그림
+  refine <작업.json> [--frames 8] [--rounds 2]  고치기 반복: 흠 많은 레이어부터 다시 그려 붙여 보고 나아진 것만 남기기
   frame rm <작업.json> --part 눈 [--frame 이름|번호|all]
   export <작업.json> [--format webp|sheet|svg|frames] [--out 경로] [--fps 24] [--size 0] [--bg none]
   mcp                                     MCP 서버로 실행 (AI 도구에 연결할 때)
@@ -65,6 +68,8 @@ export async function run(argv) {
     return api.parts({ project: need(pos[1], '작업 파일'), parts: list, replace: !!opt.replace, remove: opt.remove ? String(opt.remove).split(',').map((s) => s.trim()).filter(Boolean) : [], whole: opt.whole ? { motion: opt.whole } : undefined, loop: opt.loop });
   }
   if (cmd === 'preview') return api.preview({ project: need(pos[1], '작업 파일'), mode: opt.mode, frames: opt.frames, out: opt.out });
+  if (cmd === 'check') return api.check({ project: need(pos[1], '작업 파일'), frames: opt.frames });
+  if (cmd === 'refine') return api.refine({ project: need(pos[1], '작업 파일'), frames: opt.frames, rounds: opt.rounds });
   if (cmd === 'export') return api.exportProject({ project: need(pos[1], '작업 파일'), format: opt.format, out: opt.out, fps: opt.fps ?? 24, size: opt.size ?? 0, bg: opt.bg ?? 'none' });
   if (cmd === 'frame' && sub === 'rm') return api.removeFrame({ project: need(pos[2], '작업 파일'), part: need(opt.part, '--part'), frame: opt.frame ?? 'all' });
   if (cmd === 'job') {

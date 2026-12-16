@@ -8,14 +8,18 @@ import { randomBytes, createHash } from 'node:crypto';
 import { encodePNG } from '../server/png.js';
 import { buildPrompt, FRAME_REQUESTS, cleanText } from '../server/prompt.js';
 import { mockProvider } from '../server/providers/mock.js';
-import { shapesKey } from '../web/js/layers.js';
+import { shapesKey, staticLayer } from '../web/js/layers.js';
 import { polygonMask, dilate, compositeMasked, cutMasked, maskBBox, removeWhiteBackground } from '../web/js/fill.js';
 import { analyzeCandidate, diffImage } from '../web/js/review.js';
 import { build, projectImage, hashOf, pngDataUrl, decodeImage } from './project.js';
+import { compareLayer, cropToAlpha } from './check.js';
+import { redrawPiece } from '../web/js/redraw.js';
+import { snapAnalysis } from './project.js';
 import { resize, crop, hstack, checker, blank } from './raster.js';
 
 export const FRAME_PAD = { blink: 6, mouth: 10, armUp: 64, custom: 24 }; // 화면과 같아요
 export const FILL_PAD = 4;
+export const LAYER_PAD = 28; // 레이어를 통째로 다시 그릴 때 관절을 닫거나 몸 뒤로 이어 그릴 여유
 export const PRESET_NAMES = { blink: '눈 감음', mouth: '입 벌림', armUp: '팔 들기' };
 const MAX_CANDIDATES = 4;
 const MAX_REVIEW_FILES = 8; // 한 번에 검사하는 후보 수의 상한
@@ -41,6 +45,13 @@ function findLayer(project, part) {
 function jobMask(project, job) {
   const img = projectImage(project), W = img.width, H = img.height;
   if (job.kind === 'fill') return dilate(build(project).region, W, H, FILL_PAD);
+  if (job.kind === 'layer') { // 지금 잘린 모양을 넉넉히 넓힌 곳 + 다각형
+    const B = build(project), cut = new Uint8Array(W * H);
+    for (const c of B.cuts) if (c.li === job.layerIndex) for (let i = 0; i < W * H; i++) if (c.mask[i]) cut[i] = 1;
+    const m = dilate(cut, W, H, job.pad), poly = polygonMask(project.layers[job.layerIndex].shapes, W, H, 4);
+    for (let i = 0; i < W * H; i++) m[i] = m[i] || poly[i] ? 1 : 0;
+    return m;
+  }
   return polygonMask(project.layers[job.layerIndex].shapes, W, H, job.pad);
 }
 
@@ -50,6 +61,7 @@ function staleReason(project, job) {
   if (job.kind === 'fill') return shapesKey(project.layers) === job.key ? '' : '부위 모양이 바뀌었어요. 새로 작업을 만들어 주세요';
   const L = project.layers[job.layerIndex];
   if (!L || L.name !== job.part) return `"${job.part}" 부위가 지워졌거나 순서가 바뀌었어요. 새로 작업을 만들어 주세요`;
+  if (job.kind === 'layer') return shapesKey([{ ...L, redraw: false }]) === job.key ? '' : `"${job.part}" 부위 모양이 바뀌었어요. 새로 작업을 만들어 주세요`;
   return shapesKey([L]) === job.key ? '' : `"${job.part}" 부위 모양이 바뀌었어요. 새로 작업을 만들어 주세요`;
 }
 
@@ -69,6 +81,7 @@ const onWhite = (img) => { const out = blank(img.width, img.height); for (let i 
 
 /** 부르는 AI에게 줄 안내문. 그림 모델에 그대로 넣을 영어 요청문도 들어 있어요. */
 function instructions(job, files) {
+  if (job.kind === 'layer') return layerInstructions(job, files);
   const what = job.kind === 'fill'
     ? `떼어 낸 부위(${job.parts.join(', ')}) 뒤에 가려져 있던 몸을 그려 넣은 그림`
     : `"${job.part}" 부위만 "${job.requestText}" 모습으로 바꾼 그림`;
@@ -92,12 +105,44 @@ function instructions(job, files) {
   ].join('\n');
 }
 
+function layerInstructions(job, files) {
+  return [
+    `# 할 일: "${job.part}" 레이어만 따로 깨끗하게 다시 그린 그림을 ${job.n}장 만들어 주세요`,
+    '',
+    `- 원래 그림: ${files.input} (${job.W}×${job.H}, 투명 배경). 흰 배경판: ${files.inputWhite}`,
+    `- 지금 잘려 나가는 "${job.part}" 조각: ${files.part} (흰 배경판: ${files.partWhite}). 여기 묻은 이웃 선 토막과 거친 가장자리를 없애는 게 목표예요`,
+    `- 그려도 되는 곳: ${files.hint} 의 분홍색 부분 (흑백 마스크: ${files.mask})`,
+    `- 저장할 곳: ${files.outputs.join(', ')}`,
+    '',
+    '규칙',
+    `1. "${job.part}" 부위 하나만 그리세요. 몸, 얼굴, 다른 부위, 배경은 모두 투명이어야 해요. 원래 그림과 같은 자리, 같은 크기, 같은 그림체, 같은 색, 같은 선 굵기예요.`,
+    '2. 한 덩어리로 닫힌 깨끗한 외곽선으로 그리세요. 선 토막, 점, 다른 부위의 선이 붙어 있으면 안 돼요.',
+    job.back
+      ? '3. 이 부위는 몸 뒤에 있어요. 몸에 가려진 부분도 분홍색 안에서 자연스럽게 이어 그려 주세요. 가만히 있을 때는 가려지고 움직일 때만 보여요.'
+      : '3. 이 부위는 몸 앞에 있어요. 보이는 모양은 원래 그림 그대로 두고, 몸과 이어지는 관절 쪽 잘린 끝만 분홍색 안에서 둥글게 닫아 주세요.',
+    `4. PNG로 저장하세요. 크기는 ${job.W}×${job.H}가 가장 좋고, 같은 비율이면 다른 크기도 돼요.`,
+    '5. 배경은 투명이어야 해요. 안 되면 순수한 흰색으로 해 주세요(자동으로 지워요).',
+    '6. 그림 생성 기능이 없다면 코드(예: Python Pillow)로 조각 그림을 다듬어 만들어도 돼요.',
+    '7. 다 저장했으면 검사 도구를 불러 주세요. 도구가 원래 그림과 겹쳐 보고, 움직임 프레임을 다시 그려 지금보다 깨끗해졌는지 비교한 뒤에만 쓰게 해요.',
+    '',
+    '그림 모델에 넣을 요청문 (영어):',
+    job.prompt,
+  ].join('\n');
+}
+
+/** 레이어의 지금 조각을 원래 그림 크기 판에 올린 그림(투명 배경). */
+function partImage(project, li) {
+  const B = build(project), img = projectImage(project), W = img.width, H = img.height, out = blank(W, H);
+  for (const c of B.cuts) if (c.li === li) for (let i = 0; i < W * H; i++) if (c.mask[i]) out.data.set(img.data.subarray(i * 4, i * 4 + 4), i * 4);
+  return out;
+}
+
 /**
  * 새 AI 작업 만들기. kind: 'frame'(고른 부위의 새 모습) 또는 'fill'(떼어 낸 부위 뒤 몸 채우기).
  * change: 'blink' | 'mouth' | 'armUp' | 자유 글. 재료 파일을 쓰고 작업 정보를 돌려줍니다.
  */
 export async function startJob(projectPath, project, { kind = 'frame', part, change, name, candidates = 2 } = {}) {
-  if (!['frame', 'fill'].includes(kind)) throw new Error("kind는 'frame' 또는 'fill'이에요");
+  if (!['frame', 'fill', 'layer'].includes(kind)) throw new Error("kind는 'frame', 'fill', 'layer' 중 하나예요");
   if (!project.layers.length) throw new Error('먼저 부위를 정해 주세요');
   const n = Math.max(1, Math.min(MAX_CANDIDATES, Math.round(+candidates || 2)));
   const img = projectImage(project), W = img.width, H = img.height;
@@ -113,12 +158,16 @@ export async function startJob(projectPath, project, { kind = 'frame', part, cha
       name: cleanText(name || (preset === 'custom' ? requestText.slice(0, 12) : PRESET_NAMES[preset]), 30) || '새 프레임',
       pad: FRAME_PAD[preset], key: shapesKey([L]), parts: [L.name],
     };
+  } else if (kind === 'layer') {
+    const { L, i } = findLayer(project, part);
+    if (staticLayer(L)) throw new Error(`"${L.name}"는 움직이지 않는 부위라 몸 그림에 그대로 남아요. 움직임을 정한 부위를 골라 주세요`);
+    job = { kind, part: L.name, layerIndex: i, preset: 'layer', request: '', requestText: '레이어 다시 그리기', name: '레이어 다시 그리기', pad: LAYER_PAD, back: L.z === 'back', key: shapesKey([{ ...L, redraw: false }]), parts: [L.name] };
   } else {
     job = { kind, part: null, layerIndex: -1, preset: 'fill', request: '', requestText: '', name: '몸 채우기', pad: FILL_PAD, key: shapesKey(project.layers), parts: project.layers.map((L) => L.name) };
   }
   const id = `${kind}-${new Date().toISOString().replace(/\D/g, '').slice(2, 14)}-${randomBytes(2).toString('hex')}`;
   Object.assign(job, { app: 'motion-workshop-job', v: 1, id, W, H, n, imageHash: hashOf(project.image), created: new Date().toISOString() });
-  job.prompt = buildPrompt({ kind: job.kind, request: job.request, parts: job.parts });
+  job.prompt = buildPrompt({ kind: job.kind, request: job.request, parts: job.parts, back: job.back });
   const dir = jobPath(projectPath, id), mask = jobMask(project, job);
   if (!mask.some((v) => v)) throw new Error('바꿀 곳이 비어 있어요. 부위 모양을 확인해 주세요');
   await mkdir(dir, { recursive: true });
@@ -126,6 +175,12 @@ export async function startJob(projectPath, project, { kind = 'frame', part, cha
     input: join(dir, 'input.png'), inputWhite: join(dir, 'input-white.png'), hint: join(dir, 'hint.png'), mask: join(dir, 'mask.png'),
     prompt: join(dir, 'prompt.txt'), outputs: [...Array(n)].map((_, k) => join(dir, `cand-${k + 1}.png`)),
   };
+  if (kind === 'layer') {
+    files.part = join(dir, 'part.png'); files.partWhite = join(dir, 'part-white.png');
+    const pi = partImage(project, job.layerIndex);
+    await mkdir(dir, { recursive: true });
+    await writeFile(files.part, encodePNG(pi)); await writeFile(files.partWhite, encodePNG(onWhite(pi)));
+  }
   await writeFile(files.input, encodePNG(img));
   await writeFile(files.inputWhite, encodePNG(onWhite(img)));
   await writeFile(files.hint, encodePNG(hintImage(img, mask)));
@@ -146,10 +201,30 @@ export async function loadJob(projectPath, id) {
 /** 연습용: 가짜 생성기로 후보를 만들어 넣어요 (좋은 후보와 엉뚱한 후보를 번갈아). 키 없이 과정 전체를 시험할 때. */
 export async function mockCandidates(projectPath, project, id) {
   const { job, dir } = await loadJob(projectPath, id), img = projectImage(project), W = img.width, H = img.height, mask = jobMask(project, job);
+  if (job.kind === 'layer') return mockLayer(project, job, dir, img);
   const m = blank(W, H); for (let i = 0; i < W * H; i++) m.data.set([0, 0, 0, mask[i] ? 0 : 255], i * 4);
   const out = await mockProvider.generate({ image: pngDataUrl(img), mask: pngDataUrl(m), kind: job.kind, n: job.n });
   const files = [];
   for (const [k, url] of out.entries()) { const f = join(dir, `cand-${k + 1}.png`); await writeFile(f, Buffer.from(url.split(',')[1], 'base64')); files.push(f); }
+  return files;
+}
+
+/** 연습용 레이어 후보: 홀수 번째는 자동으로 다듬은 조각, 짝수 번째는 몸까지 통째로 그린 엉뚱한 그림이에요. */
+async function mockLayer(project, job, dir, img) {
+  const W = img.width, H = img.height, B = build(project), files = [];
+  for (let k = 0; k < job.n; k++) {
+    const out = blank(W, H);
+    if (k % 2 === 1) out.data.set(img.data);
+    else for (const c of B.cuts) if (c.li === job.layerIndex) {
+      const re = redrawPiece(img.data, snapAnalysis(project), c.mask, c.box, { smooth: 1, seam: 'keep' });
+      for (let y = 0; y < re.img.height; y++) for (let x = 0; x < re.img.width; x++) {
+        const gx = re.x + x, gy = re.y + y; if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+        const s = (y * re.img.width + x) * 4, d = (gy * W + gx) * 4;
+        if (re.img.data[s + 3] > out.data[d + 3]) out.data.set(re.img.data.subarray(s, s + 4), d);
+      }
+    }
+    const f = join(dir, `cand-${k + 1}.png`); await writeFile(f, encodePNG(out)); files.push(f);
+  }
   return files;
 }
 
@@ -210,9 +285,17 @@ export async function reviewJob(projectPath, project, id) {
       const raw = decodeImage(await readFile(f), `후보 ${index}`);
       const al = alignCandidate(raw, W, H), cand = new Uint8ClampedArray(al.data);
       const whiteRemoved = removeWhiteBackground(cand, W, H, { onlyIfOpaque: true });
+      const alignedPng = encodePNG({ width: W, height: H, data: cand });
+      if (job.kind === 'layer') { // 원래 그림과 겹쳐 보고, 붙여서 움직여 본 뒤 지금보다 나은지 비교해요
+        const r = compareLayer(project, job.layerIndex, cand, mask);
+        await writeFile(join(dir, `cand-${index}.aligned.png`), alignedPng);
+        const cmp = join(dir, `cand-${index}.compare.png`);
+        await writeFile(cmp, encodePNG(r.sheet));
+        results.push({ index, file: f, verdict: r.verdict, score: r.score, issues: r.issues.map((x) => `${x.level === 'fail' ? '실패' : '주의'}: ${x.msg}`), metrics: Object.fromEntries(Object.entries(r.metrics).map(([k, v]) => [k, +(+v).toFixed(4)])), whiteBackgroundRemoved: whiteRemoved > 0, compare: cmp, mtime: (await stat(f)).mtimeMs, aligned: sha(alignedPng) });
+        continue;
+      }
       const r = analyzeCandidate({ orig, cand, mask, W, H, kind: job.kind });
       const comp = compositeMasked(orig, cand, mask, W, H);
-      const alignedPng = encodePNG({ width: W, height: H, data: cand });
       await writeFile(join(dir, `cand-${index}.aligned.png`), alignedPng);
       await writeFile(join(dir, `cand-${index}.result.png`), encodePNG({ width: W, height: H, data: comp }));
       const cmp = join(dir, `cand-${index}.compare.png`);
@@ -253,6 +336,15 @@ export async function adoptCandidate(projectPath, project, id, index, { acceptWa
     return { kind: 'fill', message: 'AI로 메운 몸 그림을 쓰기로 했어요. 부위 모양을 바꾸면 기본 메우기로 돌아가요' };
   }
   const L = project.layers[job.layerIndex];
+  if (job.kind === 'layer') {
+    const keep = new Uint8ClampedArray(al.data); for (let i = 0; i < W * H; i++) if (!mask[i]) keep[i * 4 + 3] = 0; // 그려도 되는 곳 밖은 버려요
+    const piece = cropToAlpha(keep, W, H);
+    if (!piece) throw new Error(`후보 ${index}가 비어 있어요`);
+    L.sprite = { png: pngDataUrl(piece.img), x: piece.x, y: piece.y, key: job.key, from: job.id };
+    L.redraw = false;
+    delete project._built;
+    return { kind: 'layer', part: L.name, message: `"${L.name}" 레이어를 새로 그린 그림으로 바꿨어요. 부위 모양을 바꾸면 다시 잘라 낸 조각으로 돌아가요` };
+  }
   if ((L.frames || []).length >= 8) throw new Error('한 부위에 프레임은 8개까지예요');
   const cut = cutMasked(al.data, mask, W, H), bb = maskBBox(mask, W, H);
   const piece = crop({ width: W, height: H, data: cut }, bb[0], bb[1], bb[2] - bb[0], bb[3] - bb[1]);

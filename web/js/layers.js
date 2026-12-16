@@ -11,6 +11,18 @@ export function sanitizeWhole(w) {
   return { motion: WHOLE_MOTIONS.includes(w.motion) ? w.motion : 'none', amt: num(w.amt, 0, 2, 1), speed: [1, 2, 3, 4].includes(+w.speed) ? +w.speed : 1 };
 }
 
+/** 자동 다시 그리기 설정. 없거나 false면 잘라 낸 그대로예요(검사 반복이 더 나은 쪽을 골라 넣어요). */
+export function sanitizeRedraw(r) {
+  if (!r || typeof r !== 'object') return false;
+  return { smooth: num(r.smooth, 0, 2, 1), seam: ['open', 'keep'].includes(r.seam) ? r.seam : 'line' };
+}
+
+/** AI가 따로 통째로 다시 그린 레이어 그림. key는 그릴 때의 부위 모양 열쇠예요(모양이 바뀌면 안 써요). */
+export function sanitizeSprite(sp, W = 4096, H = 4096) {
+  if (!sp || typeof sp !== 'object' || !isImageData(sp.png)) return null;
+  return { png: sp.png, x: Math.round(num(sp.x, -W, W, 0)), y: Math.round(num(sp.y, -H, H, 0)), key: String(sp.key || '').slice(0, 60), from: String(sp.from || '').slice(0, 60) };
+}
+
 export function sanitizeLayers(arr, W = 4096, H = 4096) {
   if (!Array.isArray(arr)) return [];
   return arr.slice(0, 12).map((L, i) => {
@@ -40,6 +52,10 @@ export function sanitizeLayers(arr, W = 4096, H = 4096) {
       frames,
       frameMode: L.frameMode === 'cycle' ? 'cycle' : 'flash',
       frameSpeed: [1, 2, 3, 4].includes(+L.frameSpeed) ? +L.frameSpeed : 1,
+      // 자동 다시 그리기: false면 잘라 낸 그대로, 아니면 { smooth: 실루엣 다듬기 0~2, seam: 'line'|'open'|'keep' }
+      redraw: sanitizeRedraw(L.redraw),
+      // AI가 통째로 다시 그린 레이어 그림(있으면 잘라 낸 조각 대신 써요)
+      sprite: sanitizeSprite(L.sprite, W, H),
     };
   }).filter(Boolean);
 }
@@ -69,7 +85,7 @@ export function shapesKey(layers) {
   // 예전 파일처럼 자르기 방식이 없으면 열쇠도 예전과 같게 둬요(저장된 AI 몸 그림을 그대로 쓰도록).
   // 몸 뒤 부위는 앞뒤와 기준점에 따라 선과 메울 곳이 달라져 함께 넣어요.
   // 몸에서 떼어 내지 않는 부위는 표시해요. 떼어 낼 곳이 바뀌면 AI로 메운 몸 그림도 다시 만들어야 하니까요.
-  const s = JSON.stringify(layers.map((L) => { const k = L.cut === 'polygon' ? { s: L.shapes, c: 'p' } : L.shapes; if (staticLayer(L)) return { k, st: 1 }; return L.z === 'back' ? { k, b: L.pivot } : k; }));
+  const s = JSON.stringify(layers.map((L) => { const k = L.cut === 'polygon' ? { s: L.shapes, c: 'p' } : L.shapes; if (staticLayer(L)) return { k, st: 1 }; const kk = L.redraw ? { k, r: L.redraw } : k; return L.z === 'back' ? { k: kk, b: L.pivot } : kk; }));
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(36) + ':' + layers.length;
 }
