@@ -1,13 +1,20 @@
 {
   "name": "motion-workshop",
-  "version": "1.0.0",
-  "description": "캐릭터 그림 한 장으로 움직이는 그림을 만드는 작은 애니메이션 공방 (AI 프레임 생성 + 자동 검사)",
+  "version": "1.1.0",
+  "description": "캐릭터 그림 한 장으로 움직이는 그림을 만드는 작은 애니메이션 공방 (AI 프레임 생성 + 자동 검사, MCP 지원)",
   "type": "module",
   "license": "MIT",
   "private": true,
-  "engines": { "node": ">=22" },
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "motion-workshop": "bin/motion-workshop.js"
+  },
   "scripts": {
     "start": "node server/server.js",
+    "mcp": "node mcp/server.js",
+    "cli": "node bin/motion-workshop.js",
     "test": "node --test",
     "test:e2e": "node tests/e2e/run.js"
   },

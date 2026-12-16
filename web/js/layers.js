@@ -35,6 +35,8 @@ export function sanitizeLayers(arr, W = 4096, H = 4096) {
       z: L.z === 'back' ? 'back' : 'front',
       pivot: pt(L.pivot, W, H) || shapes[0][0],
       shapes,
+      // 자르기 방식: 'snap'(외곽선 맞춤, 기본) 또는 'polygon'(다각형 그대로)
+      cut: L.cut === 'polygon' ? 'polygon' : 'snap',
       frames,
       frameMode: L.frameMode === 'cycle' ? 'cycle' : 'flash',
       frameSpeed: [1, 2, 3, 4].includes(+L.frameSpeed) ? +L.frameSpeed : 1,
@@ -58,10 +60,11 @@ export function parseProject(text) {
   };
 }
 
-/** 부위 모양이 바뀌었는지 알아보는 열쇠. AI로 메운 몸 그림이 아직 맞는지 확인할 때 씁니다. */
+/** 부위 모양(과 자르기 방식)이 바뀌었는지 알아보는 열쇠. AI로 메운 몸 그림이 아직 맞는지 확인할 때 씁니다. */
 export function shapesKey(layers) {
   let h = 2166136261;
-  const s = JSON.stringify(layers.map((L) => L.shapes));
+  // 예전 파일처럼 자르기 방식이 없으면 열쇠도 예전과 같게 둬요(저장된 AI 몸 그림을 그대로 쓰도록).
+  const s = JSON.stringify(layers.map((L) => (L.cut === 'polygon' ? { s: L.shapes, c: 'p' } : L.shapes)));
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(36) + ':' + layers.length;
 }

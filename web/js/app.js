@@ -1,9 +1,10 @@
 // 움직임 공방 화면. 그림 고르기, 부위 편집, AI 도우미, 내보내기를 이어 줍니다.
 import { MOTIONS, WHOLE_MOTIONS, MOTION_NAMES, motionM, perPiece, mul, frameIndexAt } from './motion.js';
-import { fillHiddenRGBA, polygonMask, dilate, compositeMasked, cutMasked, maskBBox, removeWhiteBackground } from './fill.js';
+import { polygonMask, dilate, compositeMasked, cutMasked, maskBBox, removeWhiteBackground } from './fill.js';
 import { frameChunks, muxAnimatedWebp } from './webp.js';
 import { transformCss, visibilityCss, escAttr } from './svg.js';
 import { sanitizeLayers, sanitizeWhole, parseProject, shapesKey } from './layers.js';
+import { analyze, cutShape, fillHiddenSnap } from './snap.js';
 import { analyzeCandidate, diffImage, mergeJudge } from './review.js';
 import { sheetLayout, sheetMeta, outputSize, frameDurations } from './sprites.js';
 import { canvas, loadImg, padToSquare, unpad, maskCanvas, hintCanvas, getProviders, generate, judge } from './ai.js';
@@ -11,7 +12,7 @@ import { canvas, loadImg, padToSquare, unpad, maskCanvas, hintCanvas, getProvide
 const $ = (id) => document.getElementById(id);
 const esc = escAttr;
 const COLORS = ['#f0842a', '#2a8cf0', '#2fae6a', '#c03fd0', '#e0b000', '#e0405a', '#20b0b0'];
-const GROW = 3, FILL_PAD = 4;
+const FILL_PAD = 4;
 // 새 프레임에서 바꿔도 되는 범위: 부위 둘레에서 몇 픽셀까지. 팔을 드는 것처럼 크게 움직이면 넉넉하게.
 const FRAME_PAD = { blink: 6, mouth: 10, armUp: 64, custom: 24 };
 const S = {
@@ -36,37 +37,46 @@ function polyPath(ctx, pts) { ctx.beginPath(); pts.forEach((p, i) => (i ? ctx.li
 const toBlob = (c, type, q) => new Promise((r) => c.toBlob(r, type, q));
 
 /* ---------- 부위 자르기와 빈자리 메우기 ---------- */
+// 그림의 선·색 면 분석은 그림이 바뀔 때만 다시 해요.
+let snapCache = { src: null, A: null };
+function snapAnalysis() {
+  if (snapCache.src !== S.src) snapCache = { src: S.src, A: analyze(rgbaOf(S.src), S.W, S.H) };
+  return snapCache.A;
+}
+/** 부위 모양 하나를 자른 결과 { mask, box, count, mode } */
+function cutOf(L, sh) { return cutShape(snapAnalysis(), L, sh); }
+
 function build() {
   const { W, H, src } = S; if (!src) return;
-  const sdata = rgbaOf(src);
-  const regionC = canvas(W, H), rc = regionC.getContext('2d');
-  rc.fillStyle = '#000'; rc.strokeStyle = '#000'; rc.lineWidth = GROW * 2; rc.lineJoin = 'round';
-  const pieces = [];
+  const sdata = rgbaOf(src), A = snapAnalysis();
+  const region = new Uint8Array(W * H), pieces = [], cuts = [];
+  let any = 0;
   S.layers.forEach((L, li) => L.shapes.forEach((sh, si) => {
     if (sh.length < 3) return;
-    polyPath(rc, sh); rc.fill(); rc.stroke();
+    const cut = cutShape(A, L, sh), [x0, y0, x1, y1] = cut.box;
+    cuts.push({ li, si, ...cut });
+    if (!cut.count || x1 <= x0 || y1 <= y0) return;
+    const w = x1 - x0, h = y1 - y0, c = canvas(w, h), cx = c.getContext('2d'), im = cx.createImageData(w, h);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const gi = (y0 + y) * W + (x0 + x); if (!cut.mask[gi]) continue;
+      region[gi] = 1; any = 1;
+      const o = (y * w + x) * 4; for (let k = 0; k < 4; k++) im.data[o + k] = sdata[gi * 4 + k];
+    }
+    cx.putImageData(im, 0, 0);
     const xs = sh.map((p) => p[0]), ys = sh.map((p) => p[1]);
-    const x0 = Math.max(0, Math.floor(Math.min(...xs)) - GROW - 1), y0 = Math.max(0, Math.floor(Math.min(...ys)) - GROW - 1);
-    const x1 = Math.min(W, Math.ceil(Math.max(...xs)) + GROW + 1), y1 = Math.min(H, Math.ceil(Math.max(...ys)) + GROW + 1);
-    if (x1 <= x0 || y1 <= y0) return;
-    const c = canvas(x1 - x0, y1 - y0), cx = c.getContext('2d');
-    cx.translate(-x0, -y0); cx.fillStyle = '#000'; cx.strokeStyle = '#000'; cx.lineWidth = GROW * 2; cx.lineJoin = 'round';
-    polyPath(cx, sh); cx.fill(); cx.stroke();
-    cx.globalCompositeOperation = 'source-in'; cx.drawImage(src, 0, 0);
-    pieces.push({ li, si, c, x: x0, y: y0, w: x1 - x0, h: y1 - y0, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2 });
+    pieces.push({ li, si, c, x: x0, y: y0, w, h, cx: (Math.min(...xs) + Math.max(...xs)) / 2, cy: (Math.min(...ys) + Math.max(...ys)) / 2 });
   }));
-  const rd = rc.getImageData(0, 0, W, H).data, region = new Uint8Array(W * H); let any = 0;
-  for (let i = 0; i < W * H; i++) if (rd[i * 4 + 3] > 0 && sdata[i * 4 + 3] > 0) { region[i] = 1; any = 1; }
   const key = shapesKey(S.layers);
   let base, aiBase = false;
   if (S.baseFill && S.baseFill.key === key) { base = S.baseFill.canvas; aiBase = true; }
-  else { base = any ? toCanvasRGBA(fillHiddenRGBA(sdata, region, W, H), W, H) : toCanvasRGBA(sdata, W, H); }
+  else { base = any ? toCanvasRGBA(fillHiddenSnap(sdata, region, W, H, A), W, H) : toCanvasRGBA(sdata, W, H); }
   // AI로 만든 프레임 그림
   const frames = S.layers.map((L) => (L.frames || []).map((f) => {
     const img = S.frameImgs.get(f.png); if (!img) return null;
     return { img, x: f.x, y: f.y, w: img.width, h: img.height, cx: f.x + img.width / 2, cy: f.y + img.height / 2 };
   }));
-  S.built = { base, pieces, region, key, aiBase, frames };
+  S.built = { base, pieces, region, cuts, key, aiBase, frames };
+  document.querySelectorAll('#layers .layer').forEach((el) => { const n = el.querySelector('.note'); if (n) n.textContent = cutNote(+el.dataset.i); });
   updateAiPanel();
 }
 let buildTimer = 0;
@@ -120,13 +130,37 @@ function draw() {
   if (!S.built && S.src) sx.drawImage(S.src, 0, 0);
   if (showEdit) overlay();
 }
+/** 부위(레이어)마다 잘린 픽셀을 한 색으로 칠한 그림. build가 다시 돌 때까지 재사용해요. */
+function cutTint(li, col) {
+  const B = S.built; if (!B || !B.cuts) return null;
+  B.tints = B.tints || [];
+  if (B.tints[li] !== undefined) return B.tints[li];
+  const cs = B.cuts.filter((c) => c.li === li && c.count);
+  if (!cs.length) return (B.tints[li] = null);
+  const x0 = Math.min(...cs.map((c) => c.box[0])), y0 = Math.min(...cs.map((c) => c.box[1]));
+  const x1 = Math.max(...cs.map((c) => c.box[2])), y1 = Math.max(...cs.map((c) => c.box[3]));
+  const w = x1 - x0, h = y1 - y0, c = canvas(w, h), cx = c.getContext('2d'), im = cx.createImageData(w, h);
+  const rgb = [1, 3, 5].map((o) => parseInt(col.slice(o, o + 2), 16)), W = S.W;
+  for (const cut of cs) for (let y = cut.box[1]; y < cut.box[3]; y++) for (let x = cut.box[0]; x < cut.box[2]; x++) {
+    const gi = y * W + x; if (!cut.mask[gi]) continue;
+    const edge = !cut.mask[gi - 1] || !cut.mask[gi + 1] || !cut.mask[gi - W] || !cut.mask[gi + W];
+    const o = ((y - y0) * w + (x - x0)) * 4;
+    im.data[o] = rgb[0]; im.data[o + 1] = rgb[1]; im.data[o + 2] = rgb[2]; im.data[o + 3] = edge ? 255 : 150;
+  }
+  cx.putImageData(im, 0, 0);
+  return (B.tints[li] = { c, x: x0, y: y0 });
+}
 function overlay() {
   const k = viewScale(); sx.lineJoin = 'round';
   S.layers.forEach((L, li) => {
     const col = COLORS[li % COLORS.length], sel = li === S.sel;
+    // 실제로 잘려 움직이는 픽셀을 색으로 칠하고, 사람이 그린 다각형은 점선으로 보여 줘요.
+    const tint = cutTint(li, col);
+    if (tint) { sx.globalAlpha = sel ? 0.55 : 0.32; sx.drawImage(tint.c, tint.x, tint.y); sx.globalAlpha = 1; }
     L.shapes.forEach((sh) => {
-      polyPath(sx, sh); sx.fillStyle = col + (sel ? '33' : '18'); sx.fill(); sx.strokeStyle = col; sx.lineWidth = (sel ? 2.5 : 1.5) * k; sx.stroke();
-      if (sel) sh.forEach((p) => { sx.beginPath(); sx.arc(p[0], p[1], 5 * k, 0, 7); sx.fillStyle = '#fff'; sx.fill(); sx.lineWidth = 2 * k; sx.stroke(); });
+      polyPath(sx, sh); sx.setLineDash([6 * k, 4 * k]); sx.strokeStyle = col; sx.lineWidth = (sel ? 2 : 1.2) * k; sx.stroke(); sx.setLineDash([]);
+      const r = (sh.length > 24 ? 3 : sh.length > 12 ? 4 : 5) * k; // 점이 많으면 손잡이를 작게
+      if (sel) sh.forEach((p) => { sx.beginPath(); sx.arc(p[0], p[1], r, 0, 7); sx.fillStyle = '#fff'; sx.fill(); sx.lineWidth = 1.5 * k; sx.stroke(); });
     });
     if (sel && !perPiece(L.motion)) {
       const [x, y] = L.pivot;
@@ -213,6 +247,12 @@ $('wMotion').innerHTML = opt(WHOLE_MOTIONS, 'breathe');
 $('wMotion').onchange = (e) => { S.whole.motion = e.target.value; };
 $('wAmt').oninput = (e) => { S.whole.amt = +e.target.value; };
 
+/** 부위마다 몇 픽셀이 잘렸는지 짧게 알려 줘요. 0이면 모양을 다시 봐야 해요. */
+function cutNote(li) {
+  const B = S.built; if (!B || !B.cuts) return '';
+  const n = B.cuts.filter((c) => c.li === li).reduce((a, c) => a + c.count, 0);
+  return n ? `${n.toLocaleString()}픽셀을 잘라요` : '잘린 곳이 없어요. 모양을 그림 위로 옮겨 주세요';
+}
 function renderLayers() {
   $('wMotion').value = S.whole.motion; $('wAmt').value = S.whole.amt;
   const box = $('layers');
@@ -230,6 +270,10 @@ function renderLayers() {
    ${L.frames && L.frames.length ? `<div class="frames"><label>AI 프레임</label>
      <select data-k="frameMode"><option value="flash"${L.frameMode === 'flash' ? ' selected' : ''}>가끔 한 번 (깜빡이기)</option><option value="cycle"${L.frameMode === 'cycle' ? ' selected' : ''}>차례로 돌아가며</option></select>
      <div class="chips">${L.frames.map((f, k) => `<span class="chip"><img src="${S.frameImgs.has(f.png) ? f.png : ''}" alt="">${esc(f.name)}<button class="x" data-a="delFrame" data-f="${k}" aria-label="${esc(f.name)} 지우기">×</button></span>`).join('')}</div></div>` : ''}
+   <div class="grid2">
+    <div><label>자르기</label><select data-k="cut"><option value="snap"${L.cut !== 'polygon' ? ' selected' : ''}>외곽선 맞춤</option><option value="polygon"${L.cut === 'polygon' ? ' selected' : ''}>다각형 그대로</option></select></div>
+    <div class="note">${cutNote(i)}</div>
+   </div>
    <div class="acts">
     <button class="small" data-a="z">${L.z === 'back' ? '몸 뒤에 둠' : '몸 앞에 둠'}</button>
     <button class="small" data-a="add">모양 더하기</button>
@@ -251,6 +295,7 @@ $('layers').addEventListener('change', (e) => {
   if (k === 'motion') { L.motion = el.value; if (perPiece(el.value)) L.speed = Math.min(L.speed, 2); }
   else if (k === 'speed') L.speed = +el.value;
   else if (k === 'frameMode') L.frameMode = el.value === 'cycle' ? 'cycle' : 'flash';
+  else if (k === 'cut') { L.cut = el.value === 'polygon' ? 'polygon' : 'snap'; build(); renderLayers(); }
 });
 $('layers').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
