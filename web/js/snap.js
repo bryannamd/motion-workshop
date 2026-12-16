@@ -812,6 +812,18 @@ export function takeOwnLines(A, cut, poly) {
     const k = y * w + x;
     if (lab[k] && touch[lab[k]]) { m[(y0 + y) * W + x0 + x] = 0; added--; }
   }
+  // 선 한 픽셀은 그 선이 가르는 두 면의 것이에요. 선 픽셀마다 가장 가까운 면 둘(부위 면, 몸의 다른 면, 그림 바깥 가운데)을 보고,
+  // 부위 면이 그 둘에 없으면(몸 테두리가 이어지던 토막) 몸에 남겨요. 팔이 돌 때 어깨 위로 갈고리처럼 딸려 나가지 않게 해요.
+  const body = new Uint8Array(w * h), outside = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y0 + y) * W + x0 + x, k = y * w + x;
+    body[k] = !m[i] && !dark[i] && A.seen[i] ? 1 : 0; outside[k] = A.seen[i] ? 0 : 1;
+  }
+  const dB = distTo(body, w, h), dO = distTo(outside, w, h), dP = distTo(light, w, h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y0 + y) * W + x0 + x, k = y * w + x;
+    if (m[i] && dark[i] && dP[k] > Math.max(dB[k], dO[k]) + 1) { m[i] = 0; added--; }
+  }
   if (added) {
     cut.count += added;
     cut.box = [Math.min(bx0, x0), Math.min(by0, y0), Math.max(bx1, x1), Math.max(by1, y1)];

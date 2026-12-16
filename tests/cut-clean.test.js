@@ -66,3 +66,17 @@ test('몸 뒤 부위가 다른 그림(구름) 위에 걸친 곳은 비우지 않
   assert.equal(over[25 * W + 58], 1, '구름 쪽은 이어 그려 메워요');
   assert.equal(backSplit(A, mask, [36, 20, 60, 30], null).some((v) => v), false, '기준점이 없으면 모두 비워요');
 });
+
+test('팔이 몸 선을 가로지르는 곳: 팔 위아래로 이어진 몸 선 토막은 팔 조각에 딸려 가지 않음', () => {
+  const img = character(W, H);
+  fillRect(img, W, 60, 44, 94, 57, [40, 30, 30]); // 팔 외곽선(몸 안쪽까지 닫혀 있어요)
+  fillRect(img, W, 63, 47, 91, 54, [140, 220, 138]); // 팔 면(몸 앞이라 몸 오른쪽 선을 덮어요)
+  const { project } = newProject({ width: W, height: H, data: img }, { name: '팔' });
+  setParts(project, [{ name: '팔', shape: { x: 58, y: 36, w: 38, h: 28 }, motion: 'wave', pivot: [64, 50] }], { whole: { motion: 'none' } });
+  const arm = build(project).pieces[0];
+  const inPiece = (x, y) => x >= arm.x && y >= arm.y && x < arm.x + arm.img.width && y < arm.y + arm.img.height
+    && arm.img.data[((y - arm.y) * arm.img.width + (x - arm.x)) * 4 + 3] > 0;
+  for (const y of [42, 58]) assert.equal(inPiece(75, y), false, `몸 선 토막 75,${y}`);
+  assert.equal(inPiece(85, 45), true, '팔 윗선은 팔 것');
+  assert.equal(inPiece(85, 50), true);
+});
