@@ -26,9 +26,11 @@ test('모든 움직임은 한 바퀴 뒤 처음과 같음 (반복이 끊기지 �
 test('깜빡이기는 시작점 근처에서만 눈을 감음', () => {
   assert.equal(blinkAmount(0), 1);
   assert.equal(blinkAmount(0.5), 0);
-  const closed = motionM('blink', 0, 1, 1, 0, [0, 100], 0), open = motionM('blink', 0.5, 1, 1, 0, [0, 100], 0);
-  assert.ok(closed[3] < 0.2, '감으면 세로로 납작');
-  assert.ok(close(open, I()));
+  // 깜빡임은 눈을 납작하게 누르지 않고, 감은 눈 그림(프레임 1)으로 바꿔 보여 줘요
+  assert.ok(close(motionM('blink', 0, 1, 1, 0, [0, 100], 0), I()), '눈 조각은 그대로');
+  const L = { motion: 'blink', frames: [], speed: 1, phase: 0 };
+  assert.equal(frameIndexAt(L, 0), 1, '시작점에서는 감은 눈');
+  assert.equal(frameIndexAt(L, 0.5), 0, '가운데서는 뜬 눈');
 });
 
 test('모르는 움직임은 멈춤', () => { assert.ok(close(motionM('dance', 0.3, 1, 1, 0, [0, 0]), I())); });

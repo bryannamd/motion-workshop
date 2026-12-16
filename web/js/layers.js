@@ -61,10 +61,15 @@ export function parseProject(text) {
 }
 
 /** 부위 모양(과 자르기 방식)이 바뀌었는지 알아보는 열쇠. AI로 메운 몸 그림이 아직 맞는지 확인할 때 씁니다. */
+/** 몸 그림에서 떼어 내지 않는 부위: 움직이지 않거나(멈춤), 제자리에서 감은 눈 그림으로 바뀌기만 하는(깜빡) 부위. */
+export const staticLayer = (L) => L.motion === 'none' || L.motion === 'blink';
+
 export function shapesKey(layers) {
   let h = 2166136261;
   // 예전 파일처럼 자르기 방식이 없으면 열쇠도 예전과 같게 둬요(저장된 AI 몸 그림을 그대로 쓰도록).
-  const s = JSON.stringify(layers.map((L) => (L.cut === 'polygon' ? { s: L.shapes, c: 'p' } : L.shapes)));
+  // 몸 뒤 부위는 앞뒤와 기준점에 따라 선과 메울 곳이 달라져 함께 넣어요.
+  // 몸에서 떼어 내지 않는 부위는 표시해요. 떼어 낼 곳이 바뀌면 AI로 메운 몸 그림도 다시 만들어야 하니까요.
+  const s = JSON.stringify(layers.map((L) => { const k = L.cut === 'polygon' ? { s: L.shapes, c: 'p' } : L.shapes; if (staticLayer(L)) return { k, st: 1 }; return L.z === 'back' ? { k, b: L.pivot } : k; }));
   for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
   return (h >>> 0).toString(36) + ':' + layers.length;
 }

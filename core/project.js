@@ -5,9 +5,9 @@ import { createHash } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { decodePNG, encodePNG, parseDataUrl, toDataUrl } from '../server/png.js';
 import { motionM, perPiece, mul, frameIndexAt } from '../web/js/motion.js';
-import { sanitizeLayers, sanitizeWhole, parseProject, shapesKey } from '../web/js/layers.js';
+import { sanitizeLayers, sanitizeWhole, parseProject, shapesKey, staticLayer } from '../web/js/layers.js';
 import { removeWhiteBackground } from '../web/js/fill.js';
-import { analyze, cutShape, fillHiddenSnap } from '../web/js/snap.js';
+import { analyze, cutShape, fillHiddenSnap, closedEyes, behindClear, backSplit } from '../web/js/snap.js';
 import { resize, asPiece, drawTransformed, fromPremul, alphaBBox, flatten, parseColor, crop } from './raster.js';
 
 export const MAX_SIDE = 1024; // 화면처럼 긴 쪽을 1024 이하로 맞춰요
@@ -152,19 +152,28 @@ export function snapAnalysis(project) {
 /** 부위 하나(모양 하나)를 잘라낸 마스크. 화면, 미리보기, 내보내기가 모두 이걸 써요. */
 export function cutOf(project, L, sh) { return cutShape(snapAnalysis(project), L, sh); }
 
+/** 몸 뒤 부위가 있던 자리를 몸 그림에서 투명하게 해요(선 없이 이어진 곳은 조금 남겨 덧대요). AI 그림에도 똑같이 해요. */
+export function clearBehind(base, clear) {
+  for (let i = 0; i < clear.length; i++) if (clear[i]) base.data[i * 4 + 3] = 0;
+}
+
 export function build(project) {
   if (project._built) return project._built;
   const src = projectImage(project), { width: W, height: H } = src;
-  const pieces = [], region = new Uint8Array(W * H), cuts = [];
+  const pieces = [], region = new Uint8Array(W * H), behind = new Uint8Array(W * H), cuts = [];
   project.layers.forEach((L, li) => L.shapes.forEach((sh, si) => {
     if (sh.length < 3) return;
     const c = cutOf(project, L, sh), [x0, y0, x1, y1] = c.box;
     cuts.push({ li, si, ...c });
     if (!c.count || x1 <= x0 || y1 <= y0) return;
-    const piece = crop(src, x0, y0, x1 - x0, y1 - y0);
+    const piece = crop(src, x0, y0, x1 - x0, y1 - y0), still = staticLayer(L);
+    // 몸 뒤 부위: 붙은 몸 쪽은 비우고, 부위 뒤에 있던 다른 그림(구름 등) 쪽은 이어 그려 메워요
+    const over = L.z === 'back' && !still ? backSplit(snapAnalysis(project), c.mask, c.box, L.pivot) : null;
     for (let y = 0; y < piece.height; y++) for (let x = 0; x < piece.width; x++) {
       const gi = (y0 + y) * W + (x0 + x);
       if (!c.mask[gi]) piece.data[(y * piece.width + x) * 4 + 3] = 0;
+      else if (still) continue; // 움직이지 않는 부위는 몸 그림에 그대로 남겨요
+      else if (L.z === 'back' && !over[gi]) behind[gi] = 1; // 몸 뒤 부위 자리는 몸 그림에서 비워요(메우면 부위를 가려요)
       else region[gi] = 1;
     }
     const xs = sh.map((p) => p[0]), ys = sh.map((p) => p[1]);
@@ -178,12 +187,19 @@ export function build(project) {
     try { b = imageFromDataUrl(project.baseFill, 'AI로 메운 몸 그림'); } catch { b = null; } // 망가졌으면 기본 메우기로 돌아가요
   }
   if (b) { base = b.width === W && b.height === H ? b : resize(b, W, H); aiBase = true; }
-  else base = { width: W, height: H, data: region.some((v) => v) ? fillHiddenSnap(data, region, W, H, snapAnalysis(project)) : new Uint8ClampedArray(data) };
-  const frames = project.layers.map((L) => (L.frames || []).map((f) => {
-    try { const im = imageFromDataUrl(f.png); return { ...asPiece(im), img: im, x: f.x, y: f.y, cx: f.x + im.width / 2, cy: f.y + im.height / 2 }; } catch { return null; }
-  }));
+  else base = { width: W, height: H, data: region.some((v) => v) ? fillHiddenSnap(data, region, W, H, snapAnalysis(project), behind) : new Uint8ClampedArray(data) };
+  if (behind.some((v) => v)) clearBehind(base, behindClear(data, region, behind, W, H, snapAnalysis(project), base.data));
+  const frames = project.layers.map((L, li) => {
+    if (L.motion === 'blink' && !(L.frames || []).length) { // 감은 눈 그림을 만들어 프레임 1로
+      const lid = closedEyes(data, cuts.filter((c) => c.li === li && c.count).map((c) => c.mask), W, H, snapAnalysis(project));
+      return lid ? [{ ...asPiece(lid.img), img: lid.img, x: lid.x, y: lid.y, cx: lid.x + lid.img.width / 2, cy: lid.y + lid.img.height / 2 }] : [];
+    }
+    return (L.frames || []).map((f) => {
+      try { const im = imageFromDataUrl(f.png); return { ...asPiece(im), img: im, x: f.x, y: f.y, cx: f.x + im.width / 2, cy: f.y + im.height / 2 }; } catch { return null; }
+    });
+  });
   const bb = alphaBBox(src) || [0, 0, W, H];
-  project._built = { W, H, pieces, region, cuts, key, aiBase, frames, base, basePiece: asPiece(base), wholePivot: [Math.round((bb[0] + bb[2]) / 2), bb[3]] };
+  project._built = { W, H, pieces, region, behind, cuts, key, aiBase, frames, base, basePiece: asPiece(base), wholePivot: [Math.round((bb[0] + bb[2]) / 2), bb[3]] };
   return project._built;
 }
 

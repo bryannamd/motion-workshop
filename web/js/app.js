@@ -3,8 +3,8 @@ import { MOTIONS, WHOLE_MOTIONS, MOTION_NAMES, motionM, perPiece, mul, frameInde
 import { polygonMask, dilate, compositeMasked, cutMasked, maskBBox, removeWhiteBackground } from './fill.js';
 import { frameChunks, muxAnimatedWebp } from './webp.js';
 import { transformCss, visibilityCss, escAttr } from './svg.js';
-import { sanitizeLayers, sanitizeWhole, parseProject, shapesKey } from './layers.js';
-import { analyze, cutShape, fillHiddenSnap } from './snap.js';
+import { sanitizeLayers, sanitizeWhole, parseProject, shapesKey, staticLayer } from './layers.js';
+import { analyze, cutShape, fillHiddenSnap, closedEyes, behindClear, backSplit } from './snap.js';
 import { analyzeCandidate, diffImage, mergeJudge } from './review.js';
 import { sheetLayout, sheetMeta, outputSize, frameDurations } from './sprites.js';
 import { canvas, loadImg, padToSquare, unpad, maskCanvas, hintCanvas, getProviders, generate, judge } from './ai.js';
@@ -49,17 +49,21 @@ function cutOf(L, sh) { return cutShape(snapAnalysis(), L, sh); }
 function build() {
   const { W, H, src } = S; if (!src) return;
   const sdata = rgbaOf(src), A = snapAnalysis();
-  const region = new Uint8Array(W * H), pieces = [], cuts = [];
-  let any = 0;
+  // region: 앞 부위가 떠난 자리(이어 그려 메움), behind: 몸 뒤 부위 자리(비움). 움직이지 않는 부위는 몸 그림에 그대로 둬요.
+  const region = new Uint8Array(W * H), behind = new Uint8Array(W * H), pieces = [], cuts = [];
+  let any = 0, anyBehind = 0;
   S.layers.forEach((L, li) => L.shapes.forEach((sh, si) => {
     if (sh.length < 3) return;
     const cut = cutShape(A, L, sh), [x0, y0, x1, y1] = cut.box;
     cuts.push({ li, si, ...cut });
     if (!cut.count || x1 <= x0 || y1 <= y0) return;
+    const still = staticLayer(L), over = L.z === 'back' && !still ? backSplit(A, cut.mask, cut.box, L.pivot) : null;
     const w = x1 - x0, h = y1 - y0, c = canvas(w, h), cx = c.getContext('2d'), im = cx.createImageData(w, h);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const gi = (y0 + y) * W + (x0 + x); if (!cut.mask[gi]) continue;
-      region[gi] = 1; any = 1;
+      if (!still) {
+        if (L.z === 'back' && !over[gi]) { behind[gi] = 1; anyBehind = 1; } else { region[gi] = 1; any = 1; }
+      }
       const o = (y * w + x) * 4; for (let k = 0; k < 4; k++) im.data[o + k] = sdata[gi * 4 + k];
     }
     cx.putImageData(im, 0, 0);
@@ -69,13 +73,24 @@ function build() {
   const key = shapesKey(S.layers);
   let base, aiBase = false;
   if (S.baseFill && S.baseFill.key === key) { base = S.baseFill.canvas; aiBase = true; }
-  else { base = any ? toCanvasRGBA(fillHiddenSnap(sdata, region, W, H, A), W, H) : toCanvasRGBA(sdata, W, H); }
-  // AI로 만든 프레임 그림
-  const frames = S.layers.map((L) => (L.frames || []).map((f) => {
-    const img = S.frameImgs.get(f.png); if (!img) return null;
-    return { img, x: f.x, y: f.y, w: img.width, h: img.height, cx: f.x + img.width / 2, cy: f.y + img.height / 2 };
-  }));
-  S.built = { base, pieces, region, cuts, key, aiBase, frames };
+  else { base = any ? toCanvasRGBA(fillHiddenSnap(sdata, region, W, H, A, behind), W, H) : toCanvasRGBA(sdata, W, H); }
+  if (anyBehind) { // 몸 뒤 부위 자리를 비워요(맞닿은 곳은 조금 남겨 덧대요). AI 그림이면 복사본에 해요.
+    const bd = rgbaOf(base), clear = behindClear(sdata, region, behind, W, H, A, bd), out = new Uint8ClampedArray(bd);
+    for (let i = 0; i < clear.length; i++) if (clear[i]) out[i * 4 + 3] = 0;
+    base = toCanvasRGBA(out, W, H);
+  }
+  // AI로 만든 프레임 그림. 프레임이 없는 눈 깜빡임은 감은 눈 그림을 만들어 프레임 1로 써요.
+  const frames = S.layers.map((L, li) => {
+    if (L.motion === 'blink' && !(L.frames || []).length) {
+      const lid = closedEyes(sdata, cuts.filter((c) => c.li === li && c.count).map((c) => c.mask), W, H, A);
+      return lid ? [{ img: toCanvasRGBA(lid.img.data, lid.img.width, lid.img.height), x: lid.x, y: lid.y, w: lid.img.width, h: lid.img.height, cx: lid.x + lid.img.width / 2, cy: lid.y + lid.img.height / 2 }] : [];
+    }
+    return (L.frames || []).map((f) => {
+      const img = S.frameImgs.get(f.png); if (!img) return null;
+      return { img, x: f.x, y: f.y, w: img.width, h: img.height, cx: f.x + img.width / 2, cy: f.y + img.height / 2 };
+    });
+  });
+  S.built = { base, pieces, region, behind, cuts, key, aiBase, frames };
   document.querySelectorAll('#layers .layer').forEach((el) => { const n = el.querySelector('.note'); if (n) n.textContent = cutNote(+el.dataset.i); });
   updateAiPanel();
 }
@@ -203,7 +218,8 @@ stage.addEventListener('pointermove', (e) => {
   if (S.draw) { S.draw.hover = p; return; }
   if (!drag) return;
   const L = S.layers[S.sel], q = clampPt(p);
-  if (drag.t === 'pv') L.pivot = q; else { L.shapes[drag.si][drag.pi] = q; drag.moved = 1; }
+  if (drag.t === 'pv') { L.pivot = q; if (L.z === 'back') drag.moved = 1; } // 몸 뒤 부위는 기준점이 몸 그림 나누기를 바꿔요
+  else { L.shapes[drag.si][drag.pi] = q; drag.moved = 1; }
 });
 const endDrag = () => { if (drag && drag.moved) rebuildSoon(); drag = null; };
 stage.addEventListener('pointerup', endDrag);
@@ -292,7 +308,10 @@ $('layers').addEventListener('input', (e) => {
 $('layers').addEventListener('change', (e) => {
   const el = e.target, box = el.closest('.layer'); if (!box) return;
   const L = S.layers[+box.dataset.i], k = el.dataset.k;
-  if (k === 'motion') { L.motion = el.value; if (perPiece(el.value)) L.speed = Math.min(L.speed, 2); }
+  if (k === 'motion') {
+    const was = staticLayer(L); L.motion = el.value; if (perPiece(el.value)) L.speed = Math.min(L.speed, 2);
+    if (was !== staticLayer(L) || el.value === 'blink') build(); // 움직임 여부가 바뀌면 몸 그림을 다시 만들어요
+  }
   else if (k === 'speed') L.speed = +el.value;
   else if (k === 'frameMode') L.frameMode = el.value === 'cycle' ? 'cycle' : 'flash';
   else if (k === 'cut') { L.cut = el.value === 'polygon' ? 'polygon' : 'snap'; build(); renderLayers(); }
@@ -301,7 +320,7 @@ $('layers').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
   const i = +b.closest('.layer').dataset.i, L = S.layers[i], a = b.dataset.a;
   if (a === 'sel') { S.sel = i; S.edit = true; syncEdit(); }
-  else if (a === 'z') L.z = L.z === 'back' ? 'front' : 'back';
+  else if (a === 'z') { L.z = L.z === 'back' ? 'front' : 'back'; build(); } // 앞뒤에 따라 선을 나누는 법이 달라요
   else if (a === 'add') { S.sel = i; startDraw('add'); }
   else if (a === 'up' && i > 0) { S.layers.splice(i - 1, 0, S.layers.splice(i, 1)[0]); S.sel = i - 1; build(); }
   else if (a === 'del') { S.layers.splice(i, 1); S.sel = Math.min(S.sel, S.layers.length - 1); build(); }

@@ -273,5 +273,6 @@ test('자르기 방식은 작업 파일에 남고, 바꾸면 AI 몸 그림 열�
   const [b] = sanitizeLayers([{ name: '팔', shapes: [[[0, 0], [5, 0], [5, 5]]], cut: 'weird' }]);
   assert.equal(a.cut, 'polygon'); assert.equal(b.cut, 'snap');
   assert.notEqual(shapesKey([a]), shapesKey([b]));
-  assert.equal(shapesKey([b]), shapesKey([{ shapes: b.shapes }]), '예전 파일(자르기 방식 없음)과 열쇠가 같아요');
+  const [old] = sanitizeLayers([{ name: '팔', shapes: [[[0, 0], [5, 0], [5, 5]]] }]);
+  assert.equal(shapesKey([b]), shapesKey([old]), '예전 파일(자르기 방식 없음)과 열쇠가 같아요');
 });

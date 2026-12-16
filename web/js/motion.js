@@ -47,7 +47,7 @@ export function motionM(kind, u, amt, speed, phase, pv, idx) {
       return mul(T(0, -amt * 22 * h), scaleAbout(1 + 0.08 * amt * k, 1 - 0.08 * amt * k, pv[0], pv[1]));
     }
     case 'breathe': return scaleAbout(1 - amt * 0.012 * s, 1 + amt * 0.03 * s, pv[0], pv[1]);
-    case 'blink': return scaleAbout(1, 1 - 0.92 * blinkAmount(p) * Math.min(amt, 1.2), pv[0], pv[1]);
+    case 'blink': return I(); // 깜빡임은 크기를 줄이지 않고 감은 눈 그림으로 바꿔 보여 줘요(frameIndexAt)
     case 'twinkle': {
       const q = Math.sin(th + (idx || 0) * 1.7);
       return mul(rotAbout(amt * 10 * DEG * q, pv[0], pv[1]), scaleAbout(1 + amt * 0.22 * q, 1 + amt * 0.22 * q, pv[0], pv[1]));
@@ -64,9 +64,14 @@ export const perPiece = (k) => k === 'blink' || k === 'twinkle';
  * 0은 원래 그림, 1부터는 layer.frames[i-1].
  *  - 'flash': 대부분 원래 그림, 잠깐 첫 번째 프레임 (눈 감기 같은 것)
  *  - 'cycle': 원래 그림과 프레임들을 차례로 돌아가며
+ * 움직임이 '깜빡'이고 AI 프레임이 없으면, 만들 때 자동으로 그린 감은 눈 그림을 프레임 1로 써요.
  */
 export function frameIndexAt(layer, u) {
   const n = Array.isArray(layer.frames) ? layer.frames.length : 0;
+  if (!n && layer.motion === 'blink') { // AI 프레임이 없으면 자동으로 만든 감은 눈 그림(프레임 1)을 잠깐 보여 줘요
+    const p = phaseOf(u, layer.speed || 1, layer.phase || 0);
+    return blinkAmount(p, 0.06) > 0 ? 1 : 0;
+  }
   if (!n) return 0;
   const p = phaseOf(u, layer.frameSpeed || layer.speed || 1, layer.phase || 0);
   if ((layer.frameMode || 'flash') === 'flash') return blinkAmount(p, 0.06) > 0 ? 1 : 0;
