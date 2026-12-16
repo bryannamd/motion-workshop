@@ -654,16 +654,19 @@ export function closedEyes(rgba, masks, W, H, A) {
   if (x1 < 0) return null;
   x0 = Math.max(0, x0 - pad); y0 = Math.max(0, y0 - pad); x1 = Math.min(W - 1, x1 + pad); y1 = Math.min(H - 1, y1 + pad);
   const dark = A ? A.dark : new Uint8Array(n);
-  const ring = dilate(cover, W, H, lw + 5), gap = dilate(cover, W, H, 2), seed = new Uint8Array(n), nearDark = dilate(dark, W, H, 2.5);
-  for (let i = 0; i < n; i++) seed[i] = ring[i] && !gap[i] && rgba[i * 4 + 3] >= 250 && !nearDark[i] ? 1 : 0;
-  const col = fillColors(rgba, cover, seed, W, H, Math.max(2, Math.round(lw)));
-  const dCover = distTo(invert(cover), W, H);
+  // 덮개 안은 완전히 덮고, 바깥으로 3픽셀 띠에서만 옅어지게 해요. 덮개 가장자리가 옅으면 눈의 선이 비쳐
+  // 감은 눈 둘레에 가는 테두리가 남아요.
+  const outer = dilate(cover, W, H, 3);
+  const ring = dilate(cover, W, H, lw + 6), seed = new Uint8Array(n), nearDark = dilate(dark, W, H, 2.5);
+  for (let i = 0; i < n; i++) seed[i] = ring[i] && !outer[i] && rgba[i * 4 + 3] >= 250 && !nearDark[i] ? 1 : 0;
+  const col = fillColors(rgba, outer, seed, W, H, Math.max(2, Math.round(lw)));
+  const dOut = distTo(cover, W, H);
   const w = x1 - x0 + 1, h = y1 - y0 + 1, data = new Uint8ClampedArray(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
     const i = (y0 + y) * W + x0 + x, j = (y * w + x) * 4;
-    if (!cover[i]) continue;
+    if (!outer[i]) continue;
     data[j] = col[i * 3]; data[j + 1] = col[i * 3 + 1]; data[j + 2] = col[i * 3 + 2];
-    data[j + 3] = Math.round(255 * Math.min(1, dCover[i] / 3)); // 덮개 가장자리는 부드럽게
+    data[j + 3] = cover[i] ? 255 : Math.round(255 * Math.max(0, 1 - dOut[i] / 3.5)); // 바깥 띠만 부드럽게
   }
   // 눈마다 감은 눈 선: 눈 아래쪽 2/3 높이에서 아래로 살짝 휜 곡선
   for (const m of masks) {

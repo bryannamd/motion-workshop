@@ -33,6 +33,9 @@ test('깜빡임은 감은 눈 그림으로 바뀌고, 뜬 때는 원래 그림 �
   const count = (im) => { let n = 0; for (let y = 33; y < 47; y++) for (let x = 31; x < 45; x++) if (isDark(im.data, y * W + x)) n++; return n; };
   assert.ok(count(open) >= 60, '뜬 눈은 짙은 눈동자가 보여요');
   assert.ok(count(shut) < count(open) / 2, '감은 눈은 짙은 곳이 눈꺼풀 선만큼으로 줄어요');
+  // 눈동자 자리는 감은 눈 그림이 완전히 덮어요(반투명하면 눈 둘레에 가는 테두리가 비쳐요)
+  const lid = build(project).frames[0][0], la = (x, y) => lid.img.data[((y - lid.y) * lid.img.width + (x - lid.x)) * 4 + 3];
+  for (const [x, y] of [[34, 36], [41, 36], [34, 43], [41, 43], [54, 36], [61, 43]]) assert.equal(la(x, y), 255, `${x},${y}`);
 });
 
 test('몸 뒤 꼬리: 몸 선은 몸에 남고, 꼬리 자리는 비우되 맞닿은 곳은 덧대 둠', () => {
