@@ -68,7 +68,7 @@ test('MCP: 인사, 도구 목록, 모르는 요청과 깨진 메시지', async (
   const [init] = await call({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } } });
   assert.equal(init.result.protocolVersion, '2025-06-18');
   assert.equal(init.result.serverInfo.name, 'motion-workshop');
-  assert.match(init.result.instructions, /그림을 그리지 않아요/);
+  assert.match(init.result.instructions, /그림을 그리지 않고/); assert.match(init.result.instructions, /submit_layer/);
   const [old] = await call({ jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '1999-01-01' } });
   assert.match(old.result.protocolVersion, /^\d{4}-\d{2}-\d{2}$/);
   assert.deepEqual(await call({ jsonrpc: '2.0', method: 'notifications/initialized' }), []);

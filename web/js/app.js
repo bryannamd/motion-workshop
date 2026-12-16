@@ -85,9 +85,10 @@ function build() {
   });
   const key = shapesKey(S.layers);
   let base, aiBase = false;
-  if (S.baseFill && S.baseFill.key === key) { base = S.baseFill.canvas; aiBase = true; }
+  const fullBase = !!S.baseFill && S.baseFill.key === `full:${key}`; // 부르는 AI가 몸 레이어를 통째로 그린 것: 몸 뒤 부위 자리도 그대로 써요
+  if (S.baseFill && (S.baseFill.key === key || fullBase)) { base = S.baseFill.canvas; aiBase = true; }
   else { base = any ? toCanvasRGBA(fillHiddenSnap(sdata, region, W, H, A, behind), W, H) : toCanvasRGBA(sdata, W, H); }
-  if (anyBehind) { // 몸 뒤 부위 자리를 비워요(맞닿은 곳은 조금 남겨 덧대요). AI 그림이면 복사본에 해요.
+  if (anyBehind && !fullBase) { // 몸 뒤 부위 자리를 비워요(맞닿은 곳은 조금 남겨 덧대요). AI 그림이면 복사본에 해요.
     const bd = rgbaOf(base), clear = behindClear(sdata, region, behind, W, H, A, bd), out = new Uint8ClampedArray(bd);
     for (let i = 0; i < clear.length; i++) if (clear[i]) out[i * 4 + 3] = 0;
     base = toCanvasRGBA(out, W, H);
@@ -378,7 +379,7 @@ async function useImage(url, name, preset, { removeWhite = false } = {}) {
   if (preset) { S.whole = sanitizeWhole(preset.whole); S.layers = sanitizeLayers(preset.layers, w, h); }
   else { S.whole = { motion: 'breathe', amt: 1, speed: 1 }; S.layers = []; }
   S.sel = -1;
-  if (preset && preset.baseFill && preset.baseFillKey === shapesKey(S.layers)) {
+  if (preset && preset.baseFill && (preset.baseFillKey === shapesKey(S.layers) || preset.baseFillKey === `full:${shapesKey(S.layers)}`)) {
     try { const b = await loadImg(preset.baseFill); const bc = canvas(w, h); bc.getContext('2d').drawImage(b, 0, 0, w, h); S.baseFill = { canvas: bc, png: bc.toDataURL('image/png'), key: preset.baseFillKey }; } catch { /* 없으면 기본 메우기 */ }
   }
   endDraw(); await prepFrames(); build(); renderLayers(); renderCands();
@@ -525,7 +526,7 @@ $('exVideo').onclick = async () => {
 function projectData() {
   return {
     app: 'motion-workshop', v: 2, name: S.name, image: S.src.toDataURL('image/png'), whole: S.whole, layers: S.layers, loop: S.loop,
-    baseFill: S.baseFill && S.baseFill.key === shapesKey(S.layers) ? S.baseFill.png : null,
+    baseFill: S.baseFill && (S.baseFill.key === shapesKey(S.layers) || S.baseFill.key === `full:${shapesKey(S.layers)}`) ? S.baseFill.png : null,
     baseFillKey: S.baseFill ? S.baseFill.key : null,
   };
 }
@@ -558,10 +559,10 @@ async function initAi() {
   const first = info.providers.find((p) => p.ready && p.id !== 'mock') || info.providers.find((p) => p.ready);
   if (first) $('provider').value = first.id;
   $('useJudge').disabled = !info.review.ready; $('useJudge').checked = info.review.ready;
-  $('judgeLabel').textContent = info.review.ready ? 'AI 검토도 함께 (그림 하나에 몇 원 정도)' : 'AI 검토 (ANTHROPIC_API_KEY가 있으면 켤 수 있어요)';
+  $('judgeLabel').textContent = 'AI 검토 (MCP로 부르는 AI가 비교 그림을 보고 해요)';
   $('aiState').textContent = info.providers.some((p) => p.ready && p.id !== 'mock')
     ? '그림 서비스가 준비됐어요.'
-    : '진짜 그림 서비스 키가 아직 없어요. 연습용 생성기로 과정을 먼저 볼 수 있어요.';
+    : '새 그림은 MCP로 부르는 AI(클로드 코드, 코덱스, agy)가 그려요. 여기서는 연습용 생성기로 과정만 볼 수 있어요.';
   updateAiPanel();
 }
 

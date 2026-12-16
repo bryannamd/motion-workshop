@@ -1,3 +1,4 @@
+// 꺼 둠: 움직임 공방은 MCP 전용이라 그림은 부르는 AI가 직접 그려요. 이 API 키 방식은 providers/index.js(검토는 server.js)에서 불러오지 않아요.
 // 선택 기능: Claude가 원래 그림과 후보를 함께 보고 "같은 캐릭터인가"를 판단합니다.
 // ANTHROPIC_API_KEY가 있을 때만 켜져요. 결과는 자동 검사에 더해지는 의견입니다.
 import { parseDataUrl } from '../png.js';

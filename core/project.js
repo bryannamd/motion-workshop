@@ -123,7 +123,7 @@ export function setParts(project, parts, { replace = false, whole, loop } = {}) 
   project.layers = next;
   if (whole !== undefined) project.whole = sanitizeWhole({ ...project.whole, ...whole });
   if (loop !== undefined) project.loop = Math.max(1, Math.min(4, +loop || 2));
-  if (project.baseFill && project.baseFillKey !== shapesKey(project.layers)) notes.push('부위 모양이 바뀌어서 AI로 메운 몸 그림 대신 기본 메우기를 써요');
+  if (project.baseFill && !bodyFillMatches(project)) notes.push('부위 모양이 바뀌어서 AI로 메운 몸 그림 대신 기본 메우기를 써요');
   delete project._built;
   return notes;
 }
@@ -157,6 +157,9 @@ export function cutOf(project, L, sh) { return cutShape(snapAnalysis(project), L
 export function clearBehind(base, clear) {
   for (let i = 0; i < clear.length; i++) if (clear[i]) base.data[i * 4 + 3] = 0;
 }
+
+/** AI가 그린 몸 그림이 지금 부위 모양에 맞는지 */
+export const bodyFillMatches = (project) => { const k = shapesKey(project.layers); return !!project.baseFill && (project.baseFillKey === k || project.baseFillKey === `full:${k}`); };
 
 /** 레이어의 AI 그림(모양이 그릴 때와 같을 때만). 망가졌으면 없는 것으로 봐요. */
 export function layerSprite(L) {
@@ -202,12 +205,16 @@ export function build(project) {
   const key = shapesKey(project.layers);
   let base, aiBase = false;
   let b = null;
-  if (project.baseFill && project.baseFillKey === key) {
+  // 'full:' + key 는 부르는 AI가 몸 레이어를 통째로 그린 것: 몸 뒤 부위 자리까지 AI 그림 그대로 써요(따로 비우지 않아요)
+  const bo = project._baseOverride; // 검사할 때 잠깐 끼워 보는 몸 그림 { img, full }
+  const fullBase = bo ? !!bo.full : !!project.baseFill && project.baseFillKey === `full:${key}`;
+  if (bo) b = { width: W, height: H, data: new Uint8ClampedArray(bo.img.data) };
+  else if (project.baseFill && (project.baseFillKey === key || fullBase)) {
     try { b = imageFromDataUrl(project.baseFill, 'AI로 메운 몸 그림'); } catch { b = null; } // 망가졌으면 기본 메우기로 돌아가요
   }
   if (b) { base = b.width === W && b.height === H ? b : resize(b, W, H); aiBase = true; }
   else base = { width: W, height: H, data: region.some((v) => v) ? fillHiddenSnap(data, region, W, H, snapAnalysis(project), behind) : new Uint8ClampedArray(data) };
-  if (behind.some((v) => v)) clearBehind(base, behindClear(data, region, behind, W, H, snapAnalysis(project), base.data));
+  if (behind.some((v) => v) && !(aiBase && fullBase)) clearBehind(base, behindClear(data, region, behind, W, H, snapAnalysis(project), base.data));
   const frames = project.layers.map((L, li) => {
     if (L.motion === 'blink' && !(L.frames || []).length) { // 감은 눈 그림을 만들어 프레임 1로
       const lid = closedEyes(data, cuts.filter((c) => c.li === li && c.count).map((c) => c.mask), W, H, snapAnalysis(project));
@@ -261,7 +268,7 @@ export function summary(project) {
   const img = projectImage(project);
   return {
     name: project.name, size: [img.width, img.height], loopSeconds: project.loop, whole: project.whole,
-    usesAiBody: !!(project.baseFill && project.baseFillKey === shapesKey(project.layers)),
+    usesAiBody: bodyFillMatches(project),
     parts: project.layers.map((L) => ({ name: L.name, redraw: L.redraw || false, aiLayer: !!layerSprite(L), motion: L.motion, amt: L.amt, speed: L.speed, phase: L.phase, z: L.z, pivot: L.pivot, cut: L.cut, shapes: L.shapes.length, frames: (L.frames || []).map((f) => f.name), frameMode: L.frameMode })),
   };
 }

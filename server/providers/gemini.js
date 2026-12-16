@@ -1,3 +1,4 @@
+// 꺼 둠: 움직임 공방은 MCP 전용이라 그림은 부르는 AI가 직접 그려요. 이 API 키 방식은 providers/index.js(검토는 server.js)에서 불러오지 않아요.
 // Google Gemini 그림 모델. 마스크를 직접 받지 않아서, 바꿀 곳을 분홍색으로 칠한 안내 그림을 함께 보냅니다.
 // 투명 배경을 만들지 못하므로 흰 배경으로 받아 화면에서 지웁니다.
 import { parseDataUrl, toDataUrl } from '../png.js';

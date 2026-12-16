@@ -1,3 +1,4 @@
+// 꺼 둠: 움직임 공방은 MCP 전용이라 그림은 부르는 AI가 직접 그려요. 이 API 키 방식은 providers/index.js(검토는 server.js)에서 불러오지 않아요.
 // OpenAI 그림 편집(images/edits). 마스크를 받아 고른 곳만 다시 그리고, 투명 배경 PNG를 돌려줘요.
 import { parseDataUrl, toDataUrl } from '../png.js';
 import { fromResponse, ProviderError } from './errors.js';

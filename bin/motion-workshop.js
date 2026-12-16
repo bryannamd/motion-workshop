@@ -21,6 +21,9 @@ const HELP = `움직임 공방 (motion-workshop) 명령줄 도구
   job adopt <작업.json> <작업번호> <후보번호> [--accept-warnings] [--force]
   check <작업.json> [--frames 12]          레이어 검사: 프레임마다 그려 원래 그림과 비교, 레이어별 점수와 검사 그림
   refine <작업.json> [--frames 8] [--rounds 2]  고치기 반복: 흠 많은 레이어부터 다시 그려 붙여 보고 나아진 것만 남기기
+  layer get <작업.json> --part 팔          다시 그릴 레이어 재료 받기 (--part 몸 이면 몸 레이어)
+  layer submit <작업.json> --part 팔 --image 그린.png [--x 0 --y 0] [--adopt] [--accept-warnings] [--job 작업번호]
+                                          그린 레이어 검사·움직임 비교·점수 비교 (--adopt 이면 나아질 때만 넣기)
   frame rm <작업.json> --part 눈 [--frame 이름|번호|all]
   export <작업.json> [--format webp|sheet|svg|frames] [--out 경로] [--fps 24] [--size 0] [--bg none]
   mcp                                     MCP 서버로 실행 (AI 도구에 연결할 때)
@@ -34,7 +37,7 @@ const HELP = `움직임 공방 (motion-workshop) 명령줄 도구
 움직임: ${api.MOTION_HELP}
 `;
 
-const BOOL = new Set(['json', 'replace', 'keep-white', 'overwrite', 'mock', 'accept-warnings', 'force', 'help']);
+const BOOL = new Set(['json', 'replace', 'keep-white', 'overwrite', 'mock', 'accept-warnings', 'force', 'help', 'adopt']);
 
 export function parseArgs(argv) {
   const pos = [], opt = {};
@@ -71,6 +74,8 @@ export async function run(argv) {
   if (cmd === 'check') return api.check({ project: need(pos[1], '작업 파일'), frames: opt.frames });
   if (cmd === 'refine') return api.refine({ project: need(pos[1], '작업 파일'), frames: opt.frames, rounds: opt.rounds });
   if (cmd === 'export') return api.exportProject({ project: need(pos[1], '작업 파일'), format: opt.format, out: opt.out, fps: opt.fps ?? 24, size: opt.size ?? 0, bg: opt.bg ?? 'none' });
+  if (cmd === 'layer' && sub === 'get') return api.getLayer({ project: need(pos[2], '작업 파일'), part: need(opt.part, '--part') });
+  if (cmd === 'layer' && sub === 'submit') return api.submitLayer({ project: need(pos[2], '작업 파일'), part: opt.part, job: opt.job, image: need(opt.image, '--image'), x: opt.x, y: opt.y, adopt: !!opt.adopt, acceptWarnings: !!opt['accept-warnings'] });
   if (cmd === 'frame' && sub === 'rm') return api.removeFrame({ project: need(pos[2], '작업 파일'), part: need(opt.part, '--part'), frame: opt.frame ?? 'all' });
   if (cmd === 'job') {
     const project = need(pos[2], '작업 파일');

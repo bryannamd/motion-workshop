@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 움직임 공방 MCP 서버 (stdio). 클로드 코드, 코덱스, 안티그래비티(agy) 같은 AI 도구가 직접 불러 써요.
-// 그림 생성 API 키가 필요 없어요: 그림은 부르는 AI가 그리고, 이 서버는 재료 준비·검사·비교·합성·내보내기를 맡아요.
+// MCP 전용이에요. 그림 생성 API 키를 쓰지 않아요: 그림은 이 서버를 부르는 AI가 직접 그리고 검토하고,
+// 이 서버는 재료 준비·검사·비교·합성·내보내기를 맡아요.
 // 기댈 꾸러미 없이 MCP의 JSON-RPC(한 줄에 메시지 하나)를 직접 다룹니다. 표준 출력에는 MCP 메시지만 써요.
 import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
@@ -12,7 +13,7 @@ const MAX_IMAGES = 4;
 const allowMock = process.env.MW_ALLOW_MOCK === '1';
 
 export const INSTRUCTIONS = `움직임 공방: 캐릭터 그림 한 장(PNG)을 부위별로 움직이는 애니메이션(WebP, 스프라이트 시트, SVG)으로 만들어요.
-이 서버는 그림을 그리지 않아요. 새 모습(눈 감기, 입 벌리기, 팔 들기 등)이 필요하면 당신(부르는 AI)이 그림 생성·편집 기능으로 그려야 하고, 서버는 그릴 재료를 준비한 뒤 받은 그림을 원래 그림과 비교해 검사하고 고른 곳에만 합쳐 넣어요. 그림 생성 기능이 없으면 코드(예: Python Pillow)로 원래 그림을 고쳐 만들어도 돼요.
+이 서버는 그림을 그리지 않고, 그림 생성 API 키도 쓰지 않아요. 그리는 일과 보는 일은 당신(부르는 AI)이 해요: 서버가 레이어의 그림·마스크·맥락을 넘겨주면 당신이 그 레이어를 다시 그려 돌려주고, 서버는 원래 그림과 겹쳐 보고 붙여서 움직여 본 뒤 점수와 비교 그림을 돌려줘요. 비교 그림을 직접 보고 판단해요. 그림 생성 기능이 없으면 코드(예: Python Pillow)로 원래 그림을 고쳐 그려도 돼요.
 
 순서
 1. new_project: 캐릭터 PNG로 작업 파일(.json)을 만들어요. sample:"tori"로 연습할 수 있어요.
@@ -27,8 +28,12 @@ export const INSTRUCTIONS = `움직임 공방: 캐릭터 그림 한 장(PNG)을 
 6. 레이어 검사와 고치기 (자잘한 흠을 없애는 반복):
    - check_layers: 프레임마다 그려 원래 그림보다 늘어난 선 끝·점을 찾고, 가만히 있는 장면의 외곽선을 원래 그림과 비교해 레이어(부위)별 점수를 매겨요. 검사 그림을 꼭 보세요.
    - refine_layers: 흠이 많은 레이어부터 자동 다듬기 방법을 바꿔 다시 그리고 붙여 다시 검사해, 나아진 것만 남겨요.
-   - 그래도 흠이 남은 레이어는 start_job kind:"layer"로 그 부위만 따로 통째로 다시 그려요(몸 앞 부위는 관절 끝을 둥글게 닫고, 몸 뒤 부위는 가려진 곳까지 이어 그려요). review_job이 원래 그림과 겹쳐 보고 붙여서 움직여 본 뒤, 지금보다 나을 때만 통과시켜요.
-   - 몸 쪽 흠이 많으면 start_job kind:"fill"로 몸을 다시 메워요. 다시 check_layers로 확인하고, 깨끗해질 때까지 되풀이해요.
+   - 그래도 흠이 남은 레이어는 직접 다시 그려요:
+     a. get_layer(part: 부위 이름, 몸이면 "몸"): 그 레이어 그림, 실제로 보이는 곳(seen), 돌림축, 선 굵기·색, 할 일 안내를 받아요.
+     b. 안내대로 그 레이어만 원래 그림과 같은 크기의 투명 PNG로 그려요(몸 앞 부위는 관절 끝을 둥글게 닫고, 몸 뒤 부위는 가려진 곳까지 이어 그려요. 몸은 떼어 낸 부위 밑을 이어 그리고 몸 뒤 부위 자리는 비워요).
+     c. submit_layer(part, image: 그린 PNG): 서버가 원래 그림과 겹쳐 보고, 붙여서 움직여 보고, 지금과 점수를 비교해 비교 그림과 함께 돌려줘요. 그림을 직접 보고 고쳐 그려 다시 넘기기를 되풀이해요.
+     d. 나아졌고 비교 그림이 괜찮으면 submit_layer에 adopt:true(주의가 있으면 accept_warnings:true도)를 주거나 adopt_candidate로 넣어요. 점수가 나아지지 않으면 넣지 않아요.
+   - 다시 check_layers로 확인하고, 깨끗해질 때까지 되풀이해요.
 7. export_animation: webp(앱용 움직이는 그림), sheet(스프라이트 시트 PNG+JSON), svg, frames(PNG 여러 장).
 
 경로는 절대 경로가 가장 확실해요. 상대 경로는 서버의 작업 폴더(MW_WORKDIR, 없으면 서버를 띄운 폴더) 기준이에요.
@@ -147,6 +152,23 @@ export const TOOLS = [
     description: '고치기 반복. 흠이 많은 레이어부터 자동 다듬기 방법(잘라 낸 그대로, 실루엣만 다듬기, 선 다시 긋기 등)을 바꿔 다시 그리고 붙여서 다시 검사하고, 점수가 나아진 것만 작업 파일에 남겨요. 그림 생성 없이 돌아가요.',
     inputSchema: { type: 'object', properties: { project: P, frames: { type: 'integer', minimum: 4, maximum: 16 }, rounds: { type: 'integer', minimum: 1, maximum: 4 } }, required: ['project'] },
     run: (a) => api.refine(a),
+  },
+  {
+    name: 'get_layer',
+    description: '레이어 재료 꺼내기. 부위 하나(또는 "몸")를 부르는 AI가 직접 다시 그릴 수 있게 재료를 작업 폴더에 써요: 지금 레이어 그림(흰 바탕), 움직일 때 실제로 보이는 곳과 돌림축을 표시한 확대 그림, 선 굵기·색, 할 일 안내, 지금 점수. 그린 그림은 submit_layer로 넘겨요.',
+    inputSchema: { type: 'object', properties: { project: P, part: { type: 'string', description: '부위 이름 또는 1부터 세는 번호. 몸(떼어 낸 부위를 뺀 몸 그림)은 "몸"' } }, required: ['project', 'part'] },
+    run: (a) => api.getLayer(a),
+  },
+  {
+    name: 'submit_layer',
+    description: '부르는 AI가 그린 레이어를 받아 바로 검사해요. 원래 그림과 겹쳐 보고, 붙여서 움직여 본 뒤, 지금과 전체·레이어 점수를 비교해 비교 그림과 함께 돌려줘요(낮을수록 깨끗해요). adopt:true이면 검사를 통과하고 점수가 나아질 때만 작업 파일에 넣어요.',
+    inputSchema: { type: 'object', properties: {
+      project: P, part: { type: 'string', description: 'get_layer에 준 부위 이름 (몸이면 "몸")' }, job: { type: 'string', description: '작업 번호 (생략하면 그 부위의 열린 작업을 써요)' },
+      image: { type: 'string', description: '그린 PNG 경로. 원래 그림과 같은 크기이거나, 작게 그렸으면 x·y로 놓을 자리를 줘요' },
+      x: { type: 'integer' }, y: { type: 'integer' },
+      adopt: { type: 'boolean', description: '통과하고 점수가 나아지면 바로 넣기' }, accept_warnings: { type: 'boolean' },
+    }, required: ['project', 'image'] },
+    run: (a) => api.submitLayer({ ...a, acceptWarnings: !!a.accept_warnings }),
   },
   {
     name: 'export_animation',

@@ -51,7 +51,7 @@ test('.env 읽기는 이미 있는 값을 덮어쓰지 않음', () => {
   assert.equal(loadDotEnv(join(dir, 'none'), env), false);
   const c = readConfig({ MOCK_PROVIDER: 'off' });
   assert.equal(c.mock, false); assert.equal(c.host, '127.0.0.1');
-  assert.deepEqual(listProviders(c).map((p) => p.ready), [false, false, false]);
+  assert.deepEqual(listProviders(c).map((p) => [p.id, p.ready]), [['mock', false]]);
 });
 
 test('연습용 생성기: 좋은 후보는 통과, 엉뚱한 후보는 걸러짐', async () => {

@@ -1,5 +1,5 @@
-// 움직임 공방 로컬 서버. 화면 파일을 보여 주고, AI 그림 요청을 서비스에 대신 전달해요.
-// API 키는 이 서버 안에만 있고 브라우저로는 보내지 않습니다. 기본으로 내 컴퓨터(127.0.0.1)에서만 열려요.
+// 움직임 공방 로컬 서버. 화면 파일을 보여 주고, 연습용 생성기를 돌려요. 기본으로 내 컴퓨터(127.0.0.1)에서만 열려요.
+// MCP 전용: 새 그림은 MCP로 부르는 AI가 직접 그려요. 그림 생성·검토 API 키 방식은 꺼 두었어요(providers/index.js, config.js 주석).
 import http from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { join, normalize, extname, sep } from 'node:path';
@@ -8,7 +8,7 @@ import { ROOT, loadDotEnv, readConfig } from './config.js';
 import { getProvider, listProviders } from './providers/index.js';
 import { buildPrompt } from './prompt.js';
 import { parseDataUrl } from './png.js';
-import { judgeWithClaude, sdkInstalled } from './review/claude.js';
+// import { judgeWithClaude, sdkInstalled } from './review/claude.js'; // API 키 방식 AI 검토 (꺼 둠)
 
 const WEB = join(ROOT, 'web');
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.ico': 'image/x-icon' };
@@ -64,15 +64,15 @@ function requestSignal(res) {
   return AbortSignal.any([ac.signal, AbortSignal.timeout(180_000)]);
 }
 
-export function createApp({ cfg = readConfig(), fetch = globalThis.fetch, claudeClient = null, log = console } = {}) {
-  const reviewReady = async () => !!claudeClient || (!!cfg.anthropic.key && (await sdkInstalled()));
+export function createApp({ cfg = readConfig(), fetch = globalThis.fetch, log = console } = {}) {
+  const reviewReady = async () => false; // 검토는 MCP로 부르는 AI가 비교 그림을 보고 해요
   return async (req, res) => {
     try {
       const url = new URL(req.url, 'http://x');
       checkRequestOrigin(req, cfg);
       if (url.pathname.startsWith('/api/')) {
         if (req.method === 'GET' && url.pathname === '/api/providers') {
-          return send(res, 200, { providers: listProviders(cfg), review: { ready: await reviewReady(), model: cfg.anthropic.model } });
+          return send(res, 200, { providers: listProviders(cfg), review: { ready: await reviewReady() }, mcp: true });
         }
         if (req.method !== 'POST') throw new HttpError(405, '이 주소는 POST만 받아요');
         const body = await readJson(req);
@@ -85,12 +85,8 @@ export function createApp({ cfg = readConfig(), fetch = globalThis.fetch, claude
           return send(res, 200, { provider: p.id, transparent: p.transparent, candidates });
         }
         if (url.pathname === '/api/review') {
-          if (!(await reviewReady())) return send(res, 200, { available: false, reason: cfg.anthropic.key ? '@anthropic-ai/sdk가 설치되지 않았어요 (npm install)' : 'ANTHROPIC_API_KEY가 없어요' });
-          for (const k of ['original', 'candidate', 'hint']) { try { parseDataUrl(body[k]); } catch { throw new HttpError(400, `${k} 그림이 PNG가 아니에요`); } }
-          if (!KINDS.has(body.kind)) throw new HttpError(400, '할 일이 맞지 않아요');
-          const parts = (Array.isArray(body.parts) ? body.parts : []).slice(0, 12).map((s) => String(s).slice(0, 30));
-          const r = await judgeWithClaude({ kind: body.kind, request: String(body.request || '').slice(0, 200), parts, original: body.original, candidate: body.candidate, hint: body.hint }, { cfg, client: claudeClient, signal: requestSignal(res) });
-          return send(res, 200, r);
+          // API 키로 Claude에게 검토를 맡기던 길은 꺼 두었어요. 검토는 MCP로 부르는 AI가 review_job·submit_layer 비교 그림을 보고 해요.
+          return send(res, 200, { available: false, reason: 'MCP로 부르는 AI가 직접 검토해요' });
         }
         throw new HttpError(404, '없는 주소예요');
       }
@@ -127,7 +123,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const cfg = readConfig();
   const server = await startServer({ cfg });
   const ready = listProviders(cfg).filter((p) => p.ready).map((p) => p.name);
-  if (!['127.0.0.1', 'localhost', '::1'].includes(cfg.host)) console.warn(`주의: ${cfg.host}에서 열었어요. 같은 네트워크의 다른 기기도 이 서버(와 API 키)를 쓸 수 있어요.`);
+  if (!['127.0.0.1', 'localhost', '::1'].includes(cfg.host)) console.warn(`주의: ${cfg.host}에서 열었어요. 같은 네트워크의 다른 기기도 이 서버를 쓸 수 있어요.`);
   console.log(`움직임 공방: http://${cfg.host === '0.0.0.0' ? 'localhost' : cfg.host}:${server.address().port}`);
-  console.log(`쓸 수 있는 그림 서비스: ${ready.join(', ') || '없음'}${cfg.anthropic.key ? ' / AI 검토 켜짐' : ''}`);
+  console.log(`쓸 수 있는 그림 서비스: ${ready.join(', ') || '없음'} (새 그림은 MCP로 부르는 AI가 그려요)`);
 }

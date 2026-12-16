@@ -68,17 +68,25 @@ export function lineFlaws(img, lw) {
 
 /** 시점 u에서 레이어마다 덮는 곳(문제를 레이어에 나눠 주는 데 써요). 몸은 -1.
  * 조각마다 옮기는 행렬도 돌려줘요(원래 그림의 선 끝이 움직인 뒤 어디로 가는지 알려고). */
-function coverage(project, u) {
+function coverage(project, u, { occlude = false } = {}) {
   const { W, H } = build(project), L = drawList(project, u), owner = new Int16Array(W * H).fill(-1), piece = new Int16Array(W * H).fill(-1), mats = new Map();
-  for (const e of [...L.back, ...L.front]) {
+  const one = (e) => {
     const li = e.piece.li;
-    if (li === undefined) continue; // 감은 눈 그림 같은 프레임은 몸 쪽으로 봐요
+    if (li === undefined) return; // 감은 눈 그림 같은 프레임은 몸 쪽으로 봐요
     const id = li * 64 + (e.piece.si || 0);
     mats.set(id, e.m);
     const buf = new Float32Array(W * H * 4);
     drawTransformed(buf, W, H, e.piece, e.x, e.y, e.m);
     for (let i = 0; i < W * H; i++) if (buf[i * 4 + 3] > 0.05) { owner[i] = li; piece[i] = id; }
+  };
+  for (const e of L.back) one(e);
+  // occlude: 몸 뒤 조각이 몸 그림에 덮인 곳은 보이지 않는 것으로 쳐요(보이는 곳을 셀 때). 흠을 나눌 때는 끄고, 몸 뒤 조각 둘레 흠도 그 조각 몫으로 봐요.
+  if (occlude) {
+  const body = new Float32Array(W * H * 4);
+  drawTransformed(body, W, H, build(project).basePiece, 0, 0, L.wm);
+  for (let i = 0; i < W * H; i++) if (body[i * 4 + 3] > 0.5) { owner[i] = -1; piece[i] = -1; }
   }
+  for (const e of L.front) one(e);
   return { owner, piece, mats, wm: L.wm };
 }
 
@@ -281,4 +289,52 @@ function layerSheet(project, li, cand, before, after, size = 220) {
   if (wb) tiles.push(tile(wb.img, `NOW ${Math.round(wb.u * 100)}%`, wb.spots));
   if (wa) tiles.push(tile(wa.img, `NEW ${Math.round(wa.u * 100)}%`, wa.spots));
   return hstack(tiles, { gap: 6, bg: [235, 235, 235] });
+}
+
+/**
+ * 움직이는 동안 이 부위에서 한 번이라도 보이는 곳(가만히 있는 자리 기준, 1=보임).
+ * 그려도 되는 곳(allowed)을 꽉 채운 판을 부위 자리에 끼워 프레임마다 그려 보고, 보인 픽셀을 거꾸로 옮겨 모아요.
+ * 몸 뒤 부위라면 가만히 있을 때 가려졌다가 움직일 때 드러나는 곳까지 포함돼요. 부르는 AI가 꼭 깨끗하게 그려야 할 곳이에요.
+ */
+export function seenMask(project, li, allowed, { frames = 12 } = {}) {
+  const src = projectImage(project), W = src.width, H = src.height;
+  const bb = bboxOf(allowed, W, H); if (!bb) return new Uint8Array(W * H);
+  const plate = blank(bb[2] - bb[0], bb[3] - bb[1]);
+  for (let y = bb[1]; y < bb[3]; y++) for (let x = bb[0]; x < bb[2]; x++) if (allowed[y * W + x]) { const j = ((y - bb[1]) * plate.width + (x - bb[0])) * 4; plate.data[j] = plate.data[j + 1] = plate.data[j + 2] = 128; plate.data[j + 3] = 255; }
+  const out = new Uint8Array(W * H), id = li * 64;
+  project._spriteOverride = { li, img: plate, x: bb[0], y: bb[1] };
+  try {
+    for (let f = 0; f < frames; f++) {
+      const cov = coverage(fresh(project), f / frames, { occlude: true }), m = cov.mats.get(id); if (!m) continue;
+      const det = m[0] * m[3] - m[1] * m[2]; if (Math.abs(det) < 1e-9) continue;
+      for (let i = 0; i < W * H; i++) {
+        if (cov.piece[i] !== id) continue;
+        const px = (i % W) + 0.5 - m[4], py = Math.floor(i / W) + 0.5 - m[5];
+        const x = Math.floor((m[3] * px - m[2] * py) / det), y = Math.floor((-m[1] * px + m[0] * py) / det);
+        if (x >= 0 && y >= 0 && x < W && y < H && allowed[y * W + x]) out[y * W + x] = 1;
+      }
+    }
+  } finally { delete project._spriteOverride; fresh(project); }
+  return out;
+}
+
+/**
+ * 부르는 AI가 통째로 다시 그린 몸 레이어(comp: 원래 그림 크기 RGBA, 고른 곳 밖은 원래 그림)를 끼워 움직여 보고 지금과 비교해요.
+ * full이면 몸 뒤 부위 자리도 이 그림 그대로 써요. 돌려주는 값: { before, after, sheet }
+ */
+export function compareBody(project, comp, { full = true, frames = 8 } = {}) {
+  const src = projectImage(project), W = src.width, H = src.height;
+  const before = checkProject(fresh(project), { frames });
+  project._baseOverride = { img: { width: W, height: H, data: comp }, full };
+  let after;
+  try { after = checkProject(fresh(project), { frames }); } finally { delete project._baseOverride; fresh(project); }
+  const worst = before.frames.slice().sort((a, b) => b.spots.filter((s) => s.layer < 0).length - a.spots.filter((s) => s.layer < 0).length)[0];
+  const wa = after.frames.find((f) => f.u === worst.u), size = 260;
+  const tile = (img, label, spots) => {
+    const im = flatten(img, [255, 255, 255]);
+    for (const s of spots || []) disc(im, s.x, s.y, 4, s.kind === 'end' ? [230, 30, 30] : [30, 90, 230], 0.6);
+    const t = resize(im, size, Math.round(size * H / W)); drawText(t, 4, 4, label, [20, 20, 20], 1); return t;
+  };
+  const sheet = hstack([tile(src, 'ORIGINAL'), tile({ width: W, height: H, data: comp }, 'NEW BODY'), tile(worst.img, `NOW ${Math.round(worst.u * 100)}%`, worst.spots), tile(wa.img, `NEW ${Math.round(wa.u * 100)}%`, wa.spots)], { gap: 6, bg: [235, 235, 235] });
+  return { before, after, sheet };
 }

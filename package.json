@@ -17,8 +17,5 @@
     "cli": "node bin/motion-workshop.js",
     "test": "node --test",
     "test:e2e": "node tests/e2e/run.js"
-  },
-  "optionalDependencies": {
-    "@anthropic-ai/sdk": "^1.21.0"
   }
 }

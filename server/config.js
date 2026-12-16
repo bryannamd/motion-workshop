@@ -22,9 +22,10 @@ export function readConfig(env = process.env) {
   return {
     host: s('MW_HOST', '127.0.0.1'), // 일반 HOST 변수는 일부러 쓰지 않아요(다른 프로그램이 정해 둔 값으로 네트워크에 열리지 않게)
     port: Number(s('MW_PORT', s('PORT', '5173'))) || 5173,
-    openai: { key: s('OPENAI_API_KEY'), model: s('OPENAI_IMAGE_MODEL', 'gpt-image-2.5-sunburst'), quality: s('OPENAI_IMAGE_QUALITY', 'medium') },
-    gemini: { key: s('GEMINI_API_KEY'), model: s('GEMINI_IMAGE_MODEL', 'gemini-nano-banana-2.1') },
-    anthropic: { key: s('ANTHROPIC_API_KEY'), model: s('REVIEW_MODEL', 'claude-sonnet-5-5') },
+    // MCP 전용으로 바꾸면서 그림 생성·검토 API 키는 읽지 않아요. 그림과 검토는 부르는 AI가 해요.
+    // openai: { key: s('OPENAI_API_KEY'), model: s('OPENAI_IMAGE_MODEL', 'gpt-image-2.5-sunburst'), quality: s('OPENAI_IMAGE_QUALITY', 'medium') },
+    // gemini: { key: s('GEMINI_API_KEY'), model: s('GEMINI_IMAGE_MODEL', 'gemini-nano-banana-2.1') },
+    // anthropic: { key: s('ANTHROPIC_API_KEY'), model: s('REVIEW_MODEL', 'claude-sonnet-5-5') },
     mock: s('MOCK_PROVIDER', 'on') !== 'off',
   };
 }

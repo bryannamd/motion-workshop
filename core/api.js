@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { encodePNG } from '../server/png.js';
 import { MOTIONS, WHOLE_MOTIONS } from '../web/js/motion.js';
 import { newProject, loadProject, saveProject, readImage, setParts, removeParts, summary, projectImage, renderSized, build } from './project.js';
-import { startJob, reviewJob, adoptCandidate, mockCandidates, listJobs, loadJob } from './jobs.js';
+import { startJob, reviewJob, adoptCandidate, mockCandidates, listJobs, loadJob, addCandidate, openJobFor, findLayer } from './jobs.js';
 import { exportAnimation, FORMATS } from './export.js';
 import { checkProject, refineProject, checkSheet } from './check.js';
 import { checker, grid, line, disc, text as drawText, fillRect, hstack, clone, resize, blank } from './raster.js';
@@ -290,6 +290,75 @@ export async function refine({ project, frames = 8, rounds = 2 } = {}) {
       ...layerLines(p, r.after), '', '다음에 할 일', ...advice(p, r.after), `검사 그림: ${file}`].join('\n'),
     data: { project: path, before: r.before.score, after: r.after.score, steps: r.steps, layers: r.after.layers, body: r.after.body, sheet: file },
     images: [file],
+  };
+}
+
+/* ---------- 부르는 AI가 직접 레이어를 다시 그리는 반복 ---------- */
+
+const BODY_NAMES = new Set(['몸', 'body', '몸통', 'base']);
+const isBody = (part) => BODY_NAMES.has(String(part || '').trim().toLowerCase());
+
+/**
+ * 레이어 재료 꺼내기: 부위 하나(또는 "몸")를 다시 그릴 재료와 안내를 작업 폴더에 써요.
+ * 부르는 AI가 이걸 보고 그 레이어만 그린 PNG를 만든 뒤 submit_layer로 넘겨요.
+ */
+export async function getLayer({ project, part } = {}) {
+  const { path, project: p } = await open(project);
+  if (part === undefined || part === null || String(part).trim() === '') throw new Error('part에 부위 이름(또는 "몸")을 주세요');
+  const body = isBody(part), r = await startJob(path, p, { kind: body ? 'fill' : 'layer', part: body ? undefined : part, candidates: 1 });
+  const c = checkProject(p, { frames: 8 }), li = r.job.layerIndex, now = body ? c.body : c.layers[li];
+  const k = r.job.kit;
+  const info = body
+    ? ['몸 레이어: 떼어 낸 부위를 모두 뺀 몸 그림이에요. 앞 부위 밑은 이어 그리고, 뒤 부위 자리는 몸이 아니면 비워요.']
+    : [`부위 자리 ${JSON.stringify(k.box)} (x0,y0,x1,y1), 돌림축 ${JSON.stringify(k.pivot)}, ${k.z === 'back' ? '몸 뒤' : '몸 앞'}, 움직임 ${k.motion}`,
+      `선 굵기 약 ${k.line}px, 선 색 ${k.lineColor}, 주요 색 ${k.colors.join(' ')}`];
+  return {
+    text: [`"${body ? '몸' : r.job.part}" 레이어를 다시 그릴 재료를 준비했어요. 지금 이 레이어 점수 ${now.score} (전체 ${c.score}, 낮을수록 깨끗해요)`,
+      ...info, '', r.instructions, '',
+      `그린 뒤: submit_layer project=${path} part="${body ? '몸' : r.job.part}" image=<그린 PNG 경로>`, `작업 번호: ${r.job.id}`].join('\n'),
+    data: { project: path, job: r.job.id, kind: r.job.kind, part: body ? '몸' : r.job.part, dir: r.dir, files: r.files, size: [r.job.W, r.job.H], kit: k || null, score: { layer: now.score, total: c.score } },
+    images: [r.files.view, ...(body ? [r.files.body] : [r.files.partWhite])],
+  };
+}
+
+/**
+ * 부르는 AI가 그린 레이어 그림을 받아 넣고 바로 검사해요: 원래 그림과 겹쳐 보고, 붙여서 움직여 본 뒤 지금과 점수를 비교해요.
+ * adopt가 true이면 검사를 통과하고(주의는 accept_warnings) 점수가 나아질 때만 작업 파일에 넣어요.
+ */
+export async function submitLayer({ project, part, job, image, x, y, adopt = false, acceptWarnings = false } = {}) {
+  const { path, project: p } = await open(project);
+  if (!image) throw new Error('image에 그린 PNG 경로를 주세요');
+  const body = isBody(part);
+  let id = job;
+  if (!id) {
+    if (part === undefined || part === null || String(part).trim() === '') throw new Error('part(부위 이름 또는 "몸")나 job(작업 번호)을 주세요');
+    const name = body ? null : findLayer(p, part).L.name;
+    id = await openJobFor(path, p, body ? 'fill' : 'layer', name);
+    if (!id) id = (await startJob(path, p, { kind: body ? 'fill' : 'layer', part: body ? undefined : name, candidates: 1 })).job.id;
+  }
+  const png = await readFile(resolvePath(image));
+  const { index } = await addCandidate(path, p, id, png, { x, y });
+  const rv = await reviewJob(path, p, id, { only: index }), res = rv.results.find((q) => q.index === index);
+  const { job: j } = await loadJob(path, id), m = res.metrics || {};
+  const layerKey = j.kind === 'fill' ? ['bodyBefore', 'bodyAfter'] : ['layerBefore', 'layerAfter'];
+  const better = res.verdict !== 'fail' && m.scoreAfter !== undefined && (m.scoreAfter < m.scoreBefore || (m.scoreAfter === m.scoreBefore && m[layerKey[1]] < m[layerKey[0]]));
+  const lines = [`후보 ${index}: ${{ pass: '통과', warn: '주의', fail: '걸러짐' }[res.verdict]}${res.issues.length ? `\n  - ${res.issues.join('\n  - ')}` : ''}`];
+  if (m.scoreAfter !== undefined) lines.push(`움직임 검사 점수 ${m.scoreBefore} → ${m.scoreAfter} (이 레이어 ${m[layerKey[0]]} → ${m[layerKey[1]]}, 낮을수록 깨끗해요)`);
+  let adopted = false;
+  if (adopt) {
+    const ok = res.verdict === 'pass' || (res.verdict === 'warn' && acceptWarnings);
+    if (!ok) lines.push(res.verdict === 'fail' ? '걸러져서 넣지 않았어요. 고쳐 그려 다시 넘겨 주세요.' : '주의할 점이 있어서 넣지 않았어요. 비교 그림을 보고 괜찮으면 accept_warnings를 켜 주세요.');
+    else if (!better) lines.push('점수가 나아지지 않아서 넣지 않았어요. 비교 그림에서 빨간(선 끝)·파란(점) 표시를 보고 고쳐 그려 주세요.');
+    else {
+      const a = await adoptCandidate(path, p, id, index, { acceptWarnings: true });
+      await saveProject(path, p); adopted = true; lines.push(a.message);
+    }
+  } else lines.push(better ? '지금보다 나아요. 비교 그림을 직접 보고 괜찮으면 adopt:true로 다시 넘기거나 adopt_candidate를 부르세요.' : '아직 넣지 않았어요. 비교 그림을 보고 고쳐 그려 다시 넘겨 주세요.');
+  lines.push(`비교 그림: ${res.compare}${res.motion ? `, 움직임 비교: ${res.motion}` : ''} (ORIGINAL 원래 | NEW 새 레이어 | NOW 지금 가장 흠이 많은 장면 | NEW 같은 장면을 새 레이어로)`);
+  return {
+    text: lines.join('\n'),
+    data: { project: path, job: id, candidate: index, verdict: res.verdict, issues: res.issues, metrics: m, better, adopted, compare: res.compare, motion: res.motion || null },
+    images: [res.motion, res.compare].filter(Boolean),
   };
 }
 

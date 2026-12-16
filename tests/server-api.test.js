@@ -44,7 +44,7 @@ test('다른 사이트나 이상한 Host에서 온 요청은 거절', async () =
 
 test('서비스 목록에는 키가 없음', async () => {
   const d = await (await fetch(base + '/api/providers')).json();
-  assert.deepEqual(d.providers.map((p) => p.id), ['openai', 'gemini', 'mock']);
+  assert.deepEqual(d.providers.map((p) => p.id), ['mock'], 'MCP 전용: 키 방식 생성기는 꺼 둠'); assert.equal(d.mcp, true);
   assert.equal(d.providers.find((p) => p.id === 'mock').ready, true);
   assert.equal(d.review.ready, false); assert.doesNotMatch(JSON.stringify(d), /key/i);
 });
