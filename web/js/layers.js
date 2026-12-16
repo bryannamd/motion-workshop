@@ -1,0 +1,67 @@
+// 작업 파일과 미리 나눈 캐릭터(presets.json)를 안전하게 읽는 도우미.
+import { MOTION_IDS, WHOLE_MOTIONS } from './motion.js';
+
+const num = (v, lo, hi, d) => { const n = +v; return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
+const pt = (p, W, H) => Array.isArray(p) && p.length === 2 && p.every((v) => Number.isFinite(+v))
+  ? [Math.round(num(p[0], 0, W, 0)), Math.round(num(p[1], 0, H, 0))] : null;
+const isImageData = (s) => typeof s === 'string' && /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) && s.length < 20_000_000;
+
+export function sanitizeWhole(w) {
+  w = w && typeof w === 'object' ? w : {};
+  return { motion: WHOLE_MOTIONS.includes(w.motion) ? w.motion : 'none', amt: num(w.amt, 0, 2, 1), speed: [1, 2, 3, 4].includes(+w.speed) ? +w.speed : 1 };
+}
+
+export function sanitizeLayers(arr, W = 4096, H = 4096) {
+  if (!Array.isArray(arr)) return [];
+  return arr.slice(0, 12).map((L, i) => {
+    if (!L || typeof L !== 'object') return null;
+    const shapes = (Array.isArray(L.shapes) ? L.shapes : [])
+      .map((s) => (Array.isArray(s) ? s.map((p) => pt(p, W, H)).filter(Boolean).slice(0, 200) : []))
+      .filter((s) => s.length >= 3).slice(0, 12);
+    if (!shapes.length) return null;
+    const frames = (Array.isArray(L.frames) ? L.frames : [])
+      .filter((f) => f && isImageData(f.png)).slice(0, 8)
+      .map((f, k) => ({
+        name: String(f.name || `프레임 ${k + 1}`).slice(0, 30), png: f.png,
+        x: Math.round(num(f.x, 0, W, 0)), y: Math.round(num(f.y, 0, H, 0)),
+        prompt: String(f.prompt || '').slice(0, 300),
+      }));
+    return {
+      name: String(L.name || `부위 ${i + 1}`).slice(0, 30),
+      motion: MOTION_IDS.has(L.motion) ? L.motion : 'none',
+      amt: num(L.amt, 0, 2, 1),
+      speed: [1, 2, 3, 4].includes(+L.speed) ? +L.speed : 2,
+      phase: num(L.phase, 0, 1, 0),
+      z: L.z === 'back' ? 'back' : 'front',
+      pivot: pt(L.pivot, W, H) || shapes[0][0],
+      shapes,
+      frames,
+      frameMode: L.frameMode === 'cycle' ? 'cycle' : 'flash',
+      frameSpeed: [1, 2, 3, 4].includes(+L.frameSpeed) ? +L.frameSpeed : 1,
+    };
+  }).filter(Boolean);
+}
+
+/** 작업 파일(JSON)을 검사해 쓸 수 있는 모양으로 돌려줍니다. 잘못된 파일이면 오류를 던집니다. */
+export function parseProject(text) {
+  let d;
+  try { d = JSON.parse(text); } catch { throw new Error('JSON 파일이 아니에요'); }
+  if (!d || d.app !== 'motion-workshop' || !isImageData(d.image)) throw new Error('움직임 공방 작업 파일이 아니에요');
+  return {
+    name: String(d.name || '작업').slice(0, 60),
+    image: d.image,
+    whole: sanitizeWhole(d.whole),
+    layers: sanitizeLayers(d.layers),
+    loop: num(d.loop, 1, 4, 2),
+    baseFill: isImageData(d.baseFill) ? d.baseFill : null,
+    baseFillKey: typeof d.baseFillKey === 'string' ? d.baseFillKey.slice(0, 200) : null,
+  };
+}
+
+/** 부위 모양이 바뀌었는지 알아보는 열쇠. AI로 메운 몸 그림이 아직 맞는지 확인할 때 씁니다. */
+export function shapesKey(layers) {
+  let h = 2166136261;
+  const s = JSON.stringify(layers.map((L) => L.shapes));
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(36) + ':' + layers.length;
+}

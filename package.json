@@ -1,0 +1,17 @@
+{
+  "name": "motion-workshop",
+  "version": "1.0.0",
+  "description": "캐릭터 그림 한 장으로 움직이는 그림을 만드는 작은 애니메이션 공방 (AI 프레임 생성 + 자동 검사)",
+  "type": "module",
+  "license": "MIT",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node server/server.js",
+    "test": "node --test",
+    "test:e2e": "node tests/e2e/run.js"
+  },
+  "optionalDependencies": {
+    "@anthropic-ai/sdk": "^1.21.0"
+  }
+}

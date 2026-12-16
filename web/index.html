@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>움직임 공방</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Jua&family=Noto+Sans+KR:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>움직임 공방</h1>
+    <p>캐릭터 그림 한 장을 부위로 나누고 움직임을 붙여요. 눈 감기처럼 그림이 바뀌어야 하는 장면은 AI로 만들고, 원래 그림과 비교해 통과한 것만 써요.</p>
+  </div>
+</header>
+<main>
+  <section class="card">
+    <div id="samples" aria-label="그림 고르기"></div>
+    <div class="stagewrap"><canvas id="stage" width="512" height="512" aria-label="미리보기 무대"></canvas></div>
+    <div id="drawbar"><span id="drawmsg">그림 위를 눌러 점을 찍고, 첫 점을 다시 누르면 부위가 완성돼요.</span><span class="row" style="margin-left:auto"><button class="small" id="drawDone">완료</button><button class="small" id="drawUndo">점 하나 지우기</button><button class="small" id="drawCancel">취소</button></span></div>
+    <div class="stagebar">
+      <button class="main" id="play">일시정지</button>
+      <button id="editBtn" aria-pressed="false">부위 편집</button>
+      <div class="grow"><label for="loop" style="white-space:nowrap">한 바퀴</label><input type="range" id="loop" min="1" max="4" step="0.5" value="2"><span id="loopV" style="white-space:nowrap">2초</span></div>
+    </div>
+    <p class="hint">부위 편집을 켜면 고른 부위의 점과 돌림축(동그라미)을 끌어서 옮길 수 있어요.</p>
+  </section>
+  <div class="side">
+    <section class="card">
+      <h2>움직임</h2>
+      <div class="whole">
+        <div><label for="wMotion">몸 전체</label><select id="wMotion"></select></div>
+        <div><label for="wAmt">세기</label><input type="range" id="wAmt" min="0" max="2" step="0.1"></div>
+      </div>
+      <div id="layers"></div>
+      <div class="row"><button id="addLayer">+ 부위 직접 그리기</button></div>
+    </section>
+
+    <section class="card" id="aiPanel">
+      <h2>AI 도우미</h2>
+      <p class="hint" id="aiState">AI 서버를 찾는 중이에요…</p>
+      <div class="aiRow needs">
+        <label for="provider">그림 서비스</label><select id="provider"></select>
+        <label for="nCand">후보</label><select id="nCand"><option>1</option><option selected>2</option><option>3</option></select>
+      </div>
+      <div class="aiRow needs">
+        <label><input type="checkbox" id="useJudge"> <span id="judgeLabel">AI 검토</span></label>
+        <label><input type="checkbox" id="autoRetry" checked> 모두 걸러지면 한 번 더 만들기</label>
+      </div>
+
+      <div class="box needs">
+        <h3>1. 가려진 곳 채우기</h3>
+        <p class="hint">부위를 떼어 낸 자리의 몸을 AI가 그려 넣어요. 팔을 크게 흔들 때 뒤가 자연스러워져요.</p>
+        <div class="aiRow"><button id="aiFill">가려진 곳 AI로 채우기</button><span class="hint" id="aiFillState"></span></div>
+      </div>
+      <div class="box needs">
+        <h3>2. 고른 부위의 새 프레임</h3>
+        <p class="hint" id="aiTarget">먼저 움직임 칸에서 부위를 하나 골라 주세요.</p>
+        <div class="aiRow">
+          <label for="frameKind">바꿀 모습</label><select id="frameKind"></select>
+        </div>
+        <div class="aiRow" id="frameTextRow" hidden><input type="text" id="frameText" maxlength="200" placeholder="예: 혀를 살짝 내민 모습" aria-label="바꿀 모습 직접 쓰기"></div>
+        <div class="aiRow"><button id="aiFrame">새 프레임 만들기</button></div>
+      </div>
+      <div class="aiRow"><button id="aiRetry" hidden>다시 만들기</button><button id="aiCancel" hidden>멈추기</button></div>
+      <div id="aiMsg" role="status" aria-live="polite"></div>
+      <div id="cands"></div>
+      <div id="compare" hidden>
+        <div class="aiRow"><b id="cmpTitle">비교</b>
+          <select id="cmpMode" aria-label="비교 방법"><option value="mix">겹쳐 보기</option><option value="orig">원래 그림</option><option value="cand">합친 결과</option><option value="raw">AI가 그린 그대로</option><option value="diff">달라진 곳</option></select>
+          <input type="range" id="cmpMix" min="0" max="1" step="0.05" value="0.5" aria-label="겹치는 정도" style="flex:1 1 120px">
+        </div>
+        <canvas id="cmpCanvas" width="512" height="512"></canvas>
+        <p class="hint">'달라진 곳'에서 빨간 곳이 바뀐 자리, 파란 선이 바꿔도 되는 범위예요. 결과에는 파란 선 안쪽만 들어가요.</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>내보내기</h2>
+      <div class="row">
+        <label for="bg">배경</label>
+        <select id="bg"><option value="none">투명</option><option value="#ffffff">흰색</option><option value="#fff4e2">크림</option><option value="#bdf2e0">민트</option></select>
+        <label for="fps">초당 장면</label>
+        <select id="fps"><option>12</option><option>15</option><option selected>24</option><option>30</option></select>
+        <label for="size">크기</label>
+        <select id="size"><option value="0">원래 크기</option><option value="256">256</option><option value="512">512</option><option value="1024">1024</option></select>
+      </div>
+      <div class="exp">
+        <button id="exWebp">움직이는 WebP<small>투명 배경, 앱에 바로</small></button>
+        <button id="exSheet">스프라이트 시트<small>PNG 한 장 + JSON</small></button>
+        <button id="exSvg">SVG<small>크기 상관없이 선명</small></button>
+        <button id="exVideo">영상<small>MP4 또는 WebM</small></button>
+        <button id="exProj">작업 저장<small>나중에 이어서</small></button>
+      </div>
+      <div class="row" style="margin-top:8px"><label class="up" style="cursor:pointer"><input type="file" id="projIn" accept=".json,application/json" class="vh">저장한 작업 불러오기</label></div>
+      <div id="status" role="status" aria-live="polite"></div>
+      <div id="preview"></div>
+    </section>
+  </div>
+</main>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
